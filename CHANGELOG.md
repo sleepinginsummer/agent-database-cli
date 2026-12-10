@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0（未发布）
+## 0.6.0
 
 凭据与安全：
 - 修复 Oracle 凭据解码：`form_urlencoded::parse` 会把密码里的 `+` 解成空格、`&`/`=` 当分隔符截断，改用 `percent_encoding::percent_decode_str`（原生驱动与 SQLcl 两处）。
