@@ -12,15 +12,18 @@ use url::Url;
 
 pub struct OracleAdapter {
     url: String,
+    /// 单次查询最多返回的行数，`0` 表示不限制。
+    max_rows: u64,
 }
 
 impl OracleAdapter {
-    pub fn new(url: String) -> Self {
-        Self { url }
+    pub fn new(url: String, max_rows: u64) -> Self {
+        Self { url, max_rows }
     }
 
     async fn query(&mut self, command: &str) -> Result<QueryResult> {
         let url = self.url.clone();
+        let max_rows = self.max_rows;
         let command = command.to_string();
         let state = Arc::new(Mutex::new(CancelState {
             cancelled: false,
@@ -44,7 +47,7 @@ impl OracleAdapter {
                     }
                     state.connection = Some(connection.clone());
                 }
-                let result = execute_query(&connection, &command, deadline, &state);
+                let result = execute_query(&connection, &command, deadline, &state, max_rows);
                 state.lock().expect("Oracle 取消锁中毒").connection = None;
                 result
             }),
@@ -176,10 +179,13 @@ fn connect_oracle(url: &str) -> Result<Connection> {
 }
 
 fn percent_decode(value: &str) -> Result<String> {
-    Ok(url::form_urlencoded::parse(value.as_bytes())
-        .next()
-        .map(|(k, _)| k.into_owned())
-        .unwrap_or_else(|| value.to_string()))
+    // URL 里的 userinfo 是 percent-encoding，不是表单编码：用 form_urlencoded 会把 `+`
+    // 解码成空格、把 `&`/`=` 当分隔符截断，含这些字符的密码会认证失败。
+    let decoded = percent_encoding::percent_decode_str(value);
+    Ok(decoded
+        .decode_utf8()
+        .map_err(|_| anyhow::anyhow!("Oracle URL 凭据不是合法 UTF-8"))?
+        .into_owned())
 }
 
 fn execute_query(
@@ -187,6 +193,7 @@ fn execute_query(
     command: &str,
     deadline: Instant,
     state: &Mutex<CancelState>,
+    max_rows: u64,
 ) -> Result<QueryResult> {
     // 检查客户端库版本，而非数据库服务端版本；每次查询只读取一次。
     let client_version = Version::client()?;
@@ -197,6 +204,12 @@ fn execute_query(
         .iter()
         .map(|info| info.name().to_string())
         .collect::<Vec<_>>();
+    let cap = if max_rows == 0 {
+        usize::MAX
+    } else {
+        max_rows as usize
+    };
+    let mut truncated = false;
     let mut values = Vec::new();
     loop {
         prepare_call(connection, &client_version, deadline, state)?;
@@ -215,8 +228,13 @@ fn execute_query(
             );
         }
         values.push(Value::Object(object));
+        if values.len() >= cap {
+            truncated = rows.next().is_some();
+            break;
+        }
     }
     Ok(QueryResult {
+        truncated,
         row_count: Some(values.len() as u64),
         rows: values,
         fields: Some(column_names),

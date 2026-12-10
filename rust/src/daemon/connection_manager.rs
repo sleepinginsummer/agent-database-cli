@@ -100,8 +100,19 @@ impl ConnectionManager {
     }
 
     pub async fn metadata(&self, name: &str, request: MetadataRequest) -> Result<QueryResult> {
-        self.run(name, Operation::Metadata(request), query_timeout())
-            .await
+        let limit = request.limit;
+        let mut result = self
+            .run(name, Operation::Metadata(request), query_timeout())
+            .await?;
+        // `--limit` 对所有数据库都生效：驱动各自的元信息语句不一定带 LIMIT。
+        if let Some(limit) = limit.filter(|limit| *limit > 0) {
+            if result.rows.len() as u64 > limit {
+                result.rows.truncate(limit as usize);
+                result.row_count = Some(result.rows.len() as u64);
+                result.truncated = true;
+            }
+        }
+        Ok(result)
     }
 
     /// 同一个截止时间覆盖初始化、等待互斥锁/池连接和执行，清理异步进行以保证及时响应。
@@ -114,7 +125,9 @@ impl ConnectionManager {
         let deadline = Instant::now() + duration;
         let lease = self.get_entry(name, deadline).await?;
         if let Some(pool) = &lease.0.mysql_pool {
-            return operation.run_mysql(pool, deadline).await;
+            return operation
+                .run_mysql(pool, deadline, lease.0.adapter_config.max_rows_limit())
+                .await;
         }
         let mut adapter = timeout_at(deadline, lease.0.adapter.lock())
             .await

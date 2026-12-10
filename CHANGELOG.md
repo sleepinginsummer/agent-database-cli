@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.6.0（未发布）
+
+凭据与安全：
+- 修复 Oracle 凭据解码：`form_urlencoded::parse` 会把密码里的 `+` 解成空格、`&`/`=` 当分隔符截断，改用 `percent_encoding::percent_decode_str`（原生驱动与 SQLcl 两处）。
+- 修复配置迁移把百分号编码过的密码再编码一次（存密文前先解码）。
+- URL 脱敏改为按结构解析：`redis://:pw@host` 这类空用户名、含空格的密码不再漏判；正则改为编译一次复用。
+- SQLcl 临时脚本目录 700、脚本 600，daemon 启动时清理超过一天的历史目录；`daemon stop` 改为优雅停止（等在途请求收尾 → 关闭连接 → 删 socket/pid），不再 `process::exit` 跳过清理。
+- SSH 默认校验主机密钥（`accept-new`：首次记录指纹，之后不一致拒绝），新增 `sshTunnel.strictHostKeyChecking`；`sshTunnel.readyTimeout` 现在真正生效（之前硬编码 10 秒）。
+- 编辑服务令牌改由环境变量传给子进程，不再出现在 `ps` 的命令行里。
+- 只读模式补充拦截 SELECT 里的副作用函数（`pg_terminate_backend`、`setval`、`lo_export` 等）；`$$` / `$tag$` dollar-quoting 不再误判。
+- 新建配置文件、`known_hosts.json` 直接按 600 落盘。
+
+可靠性：
+- Postgres / Redis 连接断开后自动重连并重试一次，不再一直失败到空闲回收。
+- 新增查询行数上限 `maxRows`（默认 10000，`0` 表示不限）：MySQL/Postgres/Oracle/Mongo/Redis keys 都在达到上限时停止，输出带 `truncated: true`；`meta` 命令新增 `--limit`。
+- daemon：pid 文件加排他锁防并发启动竞态；客户端请求加 90 秒兜底超时；单行请求限制 1MB、读超时 30 秒；配置管理器按配置路径分别缓存，多个 `AGENT_DATABASE_CLI_CONFIG` 不再互相踢连接；启动时清理旧版 `agent-database-cli-rs.*` 残留文件。
+- `list` 不再吞掉配置解析错误：文件不存在才返回空列表，配置坏了直接报错。
+- 配置迁移临时文件改为唯一名（含 pid + UUID），与编辑器保存不再撞同一个 `*.tmp`。
+- 配置 URL 在加载时校验 scheme 与类型匹配，非法 URL 不再跑到驱动里 `expect` panic。
+- Postgres 补齐 NUMERIC（按字符串保精度）、DATE/TIMESTAMP/TIMESTAMPTZ、UUID、JSONB、BYTEA；MongoDB 无法序列化的 BSON 类型不再静默变 `null`。
+- Redis 集群：keys 元信息按 `CLUSTER NODES` 发现全部主节点后逐节点扫描；MOVED/ASK 最多跟随 3 跳。
+- 包装层在子进程被信号杀死时返回非零退出码；`sync-version.mjs` 改用 `fileURLToPath`。
+- `install-skill` 先复制到临时目录再原子替换，复制失败不会删掉旧 skill。
+- 编辑页面按完整连接名匹配问题，名称互为子串时不再错误归属；编辑器连接测试超时放宽到 20 秒（覆盖 SSH 建隧道）。
+- 表格输出按显示宽度对齐（CJK 不再错位），列查找改 HashSet。
+- `docker-compose.yml` 端口只绑 `127.0.0.1`，并移除指向不存在文件的初始化挂载。
+- 行为变更：配置里出现未知字段会直接报错（避免拼写错误被静默丢弃）；`readyTimeout` 缺省 10000ms。
+
 ## 0.5.0
 
 - 新增 Redis TLS 支持：URL 使用 `rediss://` 时以加密连接访问，证书按内置根证书校验；集群模式下 `redisCluster.nodes` 同样支持 `rediss://`。

@@ -139,8 +139,9 @@ fn write_config_file(path: &Path, raw: &str) -> Result<Option<PathBuf>> {
     } else {
         None
     };
-    let tmp = sibling_path(path, ".tmp");
-    fs::write(&tmp, raw.as_bytes())
+    // 临时名带进程号与随机串：迁移和编辑器保存不再共用同一个 `*.tmp`。
+    let tmp = crate::config::unique_temp_path(path);
+    crate::config::write_private_file(&tmp, raw.as_bytes())
         .with_context(|| format!("写入临时文件失败: {}", tmp.display()))?;
     if let Some(permissions) = existing_permissions {
         let _ = fs::set_permissions(&tmp, permissions);

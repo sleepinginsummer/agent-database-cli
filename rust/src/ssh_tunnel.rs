@@ -1,11 +1,13 @@
 use crate::types::{
     DatabaseConfig, DatabaseType, RedisClusterConfig, RedisNodeAddress, SshTunnelConfig,
 };
+use crate::utils::paths::runtime_dir;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use russh::client::{self, Handle};
 use russh::keys::key;
 use std::collections::HashMap;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -30,8 +32,33 @@ impl Drop for StartedSshTunnel {
     }
 }
 
+/// SSH 主机密钥策略：默认首次连接记录、之后校验（TOFU），可用配置改成 off / strict。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostKeyPolicy {
+    Off,
+    AcceptNew,
+    Strict,
+}
+
+impl HostKeyPolicy {
+    fn from_config(value: Option<&str>) -> Self {
+        match value
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("off") | Some("no") | Some("never") => Self::Off,
+            Some("strict") | Some("yes") | Some("always") => Self::Strict,
+            _ => Self::AcceptNew,
+        }
+    }
+}
+
 #[derive(Clone)]
-struct ClientHandler;
+struct ClientHandler {
+    /// `host:port`，作为 known_hosts 条目的键。
+    target: String,
+    policy: HostKeyPolicy,
+}
 
 #[async_trait]
 impl client::Handler for ClientHandler {
@@ -39,9 +66,51 @@ impl client::Handler for ClientHandler {
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &key::PublicKey,
+        server_public_key: &key::PublicKey,
     ) -> Result<bool, Self::Error> {
-        Ok(true)
+        let fingerprint = server_public_key.fingerprint();
+        match verify_host_key(&self.target, &fingerprint, self.policy) {
+            Ok(true) => Ok(true),
+            Ok(false) => {
+                crate::adapters::deadline::debug_log(&format!(
+                    "SSH 主机密钥与已记录值不一致，拒绝连接: {}",
+                    self.target
+                ));
+                Ok(false)
+            }
+            Err(error) => {
+                // 记录文件不可写时不阻断连接，否则只读环境会彻底连不上跳板机。
+                crate::adapters::deadline::debug_log(&format!(
+                    "SSH 主机密钥记录失败（本次放行）: {error}"
+                ));
+                Ok(self.policy != HostKeyPolicy::Strict)
+            }
+        }
+    }
+}
+
+/// 首次记录、之后比对主机密钥指纹；`strict` 时未知主机直接拒绝。
+fn verify_host_key(target: &str, fingerprint: &str, policy: HostKeyPolicy) -> Result<bool> {
+    if policy == HostKeyPolicy::Off {
+        return Ok(true);
+    }
+    let path = runtime_dir()?.join("known_hosts.json");
+    let mut entries: HashMap<String, String> = match fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+        Err(error) => return Err(error.into()),
+    };
+    match entries.get(target) {
+        Some(known) => Ok(known == fingerprint),
+        None if policy == HostKeyPolicy::Strict => Ok(false),
+        None => {
+            entries.insert(target.to_string(), fingerprint.to_string());
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            crate::config::write_private_file(&path, &serde_json::to_vec_pretty(&entries)?)?;
+            Ok(true)
+        }
     }
 }
 
@@ -254,12 +323,17 @@ async fn connect_session(tunnel: &SshTunnelConfig) -> Result<Handle<ClientHandle
         keepalive_max: 3,
         ..Default::default()
     });
+    let port = tunnel.port.unwrap_or(22);
+    let target = format!("{}:{}", tunnel.host, port);
+    let policy = HostKeyPolicy::from_config(tunnel.strict_host_key_checking.as_deref());
+    let ready_timeout =
+        Duration::from_millis(tunnel.ready_timeout.unwrap_or(10_000).clamp(1_000, 120_000));
     let mut session = timeout(
-        Duration::from_secs(10),
+        ready_timeout,
         client::connect(
             config,
-            (tunnel.host.as_str(), tunnel.port.unwrap_or(22)),
-            ClientHandler,
+            (tunnel.host.as_str(), port),
+            ClientHandler { target, policy },
         ),
     )
     .await??;
@@ -343,7 +417,7 @@ fn default_port(db_type: &DatabaseType) -> u16 {
     }
 }
 
-fn is_mongo_multi_host_url(value: &str) -> bool {
+pub(crate) fn is_mongo_multi_host_url(value: &str) -> bool {
     if !value.starts_with("mongodb://") {
         return false;
     }

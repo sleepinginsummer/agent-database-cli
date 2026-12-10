@@ -8,6 +8,19 @@ use tokio::net::windows::named_pipe::ClientOptions;
 use tokio::net::UnixStream;
 
 pub async fn send_daemon_request(request: &DaemonRequest) -> Result<DaemonResponse> {
+    // 客户端也要有兜底超时：daemon 卡死时不能把 CLI 永久挂住。
+    let budget = crate::adapters::deadline::query_timeout() + std::time::Duration::from_secs(30);
+    tokio::time::timeout(budget, send_daemon_request_once(request))
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "等待 daemon 响应超时（{} 秒）。daemon 可能卡死，可执行 `daemon stop` 后重试",
+                budget.as_secs()
+            )
+        })?
+}
+
+async fn send_daemon_request_once(request: &DaemonRequest) -> Result<DaemonResponse> {
     let line = serde_json::to_string(request)?;
     #[cfg(unix)]
     {

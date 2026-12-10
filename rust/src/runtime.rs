@@ -1,4 +1,4 @@
-use crate::config::{list_supported_databases, load_config, resolve_config_path};
+use crate::config::{list_supported_databases, load_config_if_exists, resolve_config_path};
 use crate::daemon::{client::send_daemon_request, control::start_daemon};
 use crate::types::{AppConfig, DaemonAction, DaemonRequest, MetadataRequest, QueryResult};
 use anyhow::Result;
@@ -6,7 +6,8 @@ use serde_json::{json, Value};
 
 pub async fn run_list(group: Option<&str>, tag: Option<&str>) -> Result<Value> {
     let config_path = resolve_config_path()?;
-    let connections = load_config(Some(config_path.clone()))
+    // 配置文件不存在 → 空列表；存在但损坏 → 直接报错，别把“配置坏了”显示成“没有连接”。
+    let connections = load_config_if_exists(Some(config_path.clone()))?
         .map(|config| listed_connections(&config, group, tag))
         .unwrap_or_default();
     let configured: Vec<_> = connections.iter().map(|entry| &entry["name"]).collect();

@@ -1,3 +1,4 @@
+use super::deadline::debug_log;
 use super::DatabaseAdapter;
 use crate::security;
 use crate::types::{MetadataRequest, MetadataType, QueryResult, RedisClusterConfig};
@@ -17,6 +18,8 @@ pub struct RedisAdapter {
     conn: Option<MultiplexedConnection>,
     cluster_conns: HashMap<String, MultiplexedConnection>,
     first_cluster_route: Option<String>,
+    /// keys 元信息与查询结果的上限，`0` 表示不限制。
+    max_rows: u64,
 }
 
 fn debug_enabled() -> bool {
@@ -24,13 +27,14 @@ fn debug_enabled() -> bool {
 }
 
 impl RedisAdapter {
-    pub fn new(url: String, redis_cluster: Option<RedisClusterConfig>) -> Self {
+    pub fn new(url: String, redis_cluster: Option<RedisClusterConfig>, max_rows: u64) -> Self {
         Self {
             url,
             redis_cluster,
             conn: None,
             cluster_conns: HashMap::new(),
             first_cluster_route: None,
+            max_rows,
         }
     }
 
@@ -40,12 +44,93 @@ impl RedisAdapter {
         for part in &parts[1..] {
             cmd.arg(part);
         }
-        if !self.cluster_conns.is_empty() {
-            return self.run_cluster_command(&cmd).await;
+        match self.run_once(&cmd).await {
+            Ok(value) => Ok(value),
+            Err(error) if is_connection_error(&error) => {
+                // 连接被服务端/网络断开：丢掉缓存连接重连一次，别让后续命令一直失败。
+                crate::adapters::deadline::debug_log(&format!(
+                    "Redis 连接已断开，重连后重试: {error}"
+                ));
+                self.reset_connections();
+                self.connect().await?;
+                self.run_once(&cmd).await
+            }
+            Err(error) => Err(error),
         }
-        let value: RedisResult<RedisValue> = cmd.query_async(self.conn.as_mut().unwrap()).await;
+    }
+
+    async fn run_once(&mut self, cmd: &redis::Cmd) -> Result<RedisValue> {
+        if !self.cluster_conns.is_empty() {
+            return self.run_cluster_command(cmd).await;
+        }
+        let conn = self
+            .conn
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("Redis 连接未建立"))?;
+        let value: RedisResult<RedisValue> = cmd.query_async(conn).await;
         Ok(value?)
     }
+
+    fn reset_connections(&mut self) {
+        self.conn = None;
+        self.cluster_conns.clear();
+        self.first_cluster_route = None;
+    }
+
+    /// 集群模式下发现全部主节点地址：只扫已建立过连接的节点会漏 key。
+    async fn cluster_master_routes(&mut self) -> Result<Vec<String>> {
+        let Some(route) = self.first_cluster_route.clone() else {
+            return Ok(Vec::new());
+        };
+        let conn = self
+            .cluster_conns
+            .get_mut(&route)
+            .ok_or_else(|| anyhow::anyhow!("Redis Cluster 默认连接不存在: {route}"))?;
+        let raw: String = redis::cmd("CLUSTER").arg("NODES").query_async(conn).await?;
+        Ok(parse_cluster_master_routes(&raw))
+    }
+}
+
+/// redis-rs 的错误包在 anyhow 里，判断断线要按底层错误类型看。
+fn is_connection_error(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<redis::RedisError>()
+        .is_some_and(|error| error.is_connection_dropped() || error.is_io_error())
+}
+
+/// 解析 `CLUSTER NODES` 输出里的主节点地址（去掉 `@bus-port` 和 `,` 后缀）。
+fn parse_cluster_master_routes(raw: &str) -> Vec<String> {
+    let mut routes = Vec::new();
+    for line in raw.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(address) = parts.next() else {
+            continue;
+        };
+        let Some(flags) = parts.next() else { continue };
+        if !flags.split(',').any(|flag| flag == "master") {
+            continue;
+        }
+        if flags
+            .split(',')
+            .any(|flag| matches!(flag, "fail" | "noaddr" | "handshake"))
+        {
+            continue;
+        }
+        let address = address
+            .split(',')
+            .next()
+            .unwrap_or(address)
+            .split('@')
+            .next()
+            .unwrap_or(address);
+        if address.is_empty() {
+            continue;
+        }
+        routes.push(address.to_string());
+    }
+    routes.sort_unstable();
+    routes.dedup();
+    routes
 }
 
 impl RedisAdapter {
@@ -94,45 +179,50 @@ impl RedisAdapter {
         Ok(self.cluster_conns.get_mut(target))
     }
     async fn run_cluster_command(&mut self, cmd: &redis::Cmd) -> Result<RedisValue> {
-        let route = self
+        let mut route = self
             .first_cluster_route
             .clone()
             .ok_or_else(|| anyhow::anyhow!("Redis Cluster 连接为空"))?;
-        if debug_enabled() {
-            eprintln!("[rust-db-cli] redis cluster command via {}", route);
-        }
-        let first_result: RedisResult<RedisValue> = cmd
-            .query_async(
-                self.cluster_conns
-                    .get_mut(&route)
-                    .expect("默认 Redis Cluster 连接存在"),
-            )
-            .await;
-        match first_result {
-            Ok(value) => Ok(value),
-            Err(error) => {
-                if debug_enabled() {
-                    eprintln!("[rust-db-cli] redis cluster command error: {}", error);
-                }
-                if let Some((kind, target)) = parse_cluster_redirect(&error.to_string()) {
+        // 重定向跟着走，最多 3 跳：原来只处理一次，连续 MOVED 会直接报错。
+        for _ in 0..3 {
+            if debug_enabled() {
+                eprintln!("[rust-db-cli] redis cluster command via {}", route);
+            }
+            let conn = self
+                .cluster_conns
+                .get_mut(&route)
+                .ok_or_else(|| anyhow::anyhow!("Redis Cluster 连接不存在: {route}"))?;
+            let result: RedisResult<RedisValue> = cmd.query_async(conn).await;
+            match result {
+                Ok(value) => return Ok(value),
+                Err(error) => {
+                    if debug_enabled() {
+                        eprintln!("[rust-db-cli] redis cluster command error: {}", error);
+                    }
+                    let Some((kind, target)) = parse_cluster_redirect(&error.to_string()) else {
+                        return Err(error.into());
+                    };
                     if debug_enabled() {
                         eprintln!(
                             "[rust-db-cli] redis cluster redirect {} -> {}",
                             kind, target
                         );
                     }
-                    if let Some(conn) = self.ensure_redirect_connection(&target).await? {
-                        if kind == "ASK" {
-                            let _: RedisValue =
-                                redis::cmd("ASKING").query_async(&mut *conn).await?;
-                        }
-                        let value: RedisValue = cmd.query_async(conn).await?;
-                        return Ok(value);
+                    if self.ensure_redirect_connection(&target).await?.is_none() {
+                        return Err(error.into());
                     }
+                    if kind == "ASK" {
+                        let conn = self
+                            .cluster_conns
+                            .get_mut(&target)
+                            .expect("重定向连接已建立");
+                        let _: RedisValue = redis::cmd("ASKING").query_async(conn).await?;
+                    }
+                    route = target;
                 }
-                Err(error.into())
             }
         }
+        anyhow::bail!("Redis Cluster 重定向次数超过上限（3 次）")
     }
 }
 
@@ -253,6 +343,7 @@ impl DatabaseAdapter for RedisAdapter {
             security::is_read_only_command(&crate::types::DatabaseType::Redis, command)?;
         let result = redis_value_to_json(self.run_command(&parts).await?);
         Ok(QueryResult {
+            truncated: false,
             rows: vec![json!({ "result": result })],
             fields: None,
             row_count: Some(1),
@@ -264,17 +355,53 @@ impl DatabaseAdapter for RedisAdapter {
         }
         self.connect().await?;
         let pattern = request.pattern.unwrap_or_else(|| "*".to_string());
-        let keys: Vec<String> = if !self.cluster_conns.is_empty() {
-            let mut keys = HashSet::new();
-            for conn in self.cluster_conns.values_mut() {
-                let node_keys = scan_keys(conn, &pattern).await?;
-                keys.extend(node_keys);
-            }
-            keys.into_iter().collect()
-        } else {
-            scan_keys(self.conn.as_mut().unwrap(), &pattern).await?
+        // 显式 --limit 优先；否则用配置里的行数上限，0 表示不限制。
+        let cap = match request.limit {
+            Some(0) => usize::MAX,
+            Some(value) => value as usize,
+            None if self.max_rows == 0 => usize::MAX,
+            None => self.max_rows as usize,
         };
+        let mut keys: Vec<String> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut truncated = false;
+        if !self.cluster_conns.is_empty() {
+            // 逐主节点扫描：只扫「已经连过的节点」会漏掉其他分片上的 key。
+            for route in self.cluster_master_routes().await? {
+                if keys.len() >= cap {
+                    truncated = true;
+                    break;
+                }
+                if self.cluster_conns.get(&route).is_none()
+                    && self.ensure_redirect_connection(&route).await?.is_none()
+                {
+                    debug_log(&format!("跳过未映射的 Redis 集群节点: {route}"));
+                    continue;
+                }
+                let conn = self
+                    .cluster_conns
+                    .get_mut(&route)
+                    .expect("集群节点连接已建立");
+                let (node_keys, node_truncated) =
+                    scan_keys(conn, &pattern, cap - keys.len()).await?;
+                truncated |= node_truncated;
+                for key in node_keys {
+                    if seen.insert(key.clone()) {
+                        keys.push(key);
+                    }
+                }
+            }
+        } else {
+            let conn = self
+                .conn
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("Redis 连接未建立"))?;
+            let (found, hit_limit) = scan_keys(conn, &pattern, cap).await?;
+            truncated = hit_limit;
+            keys = found;
+        }
         Ok(QueryResult {
+            truncated,
             row_count: Some(keys.len() as u64),
             fields: Some(vec!["key".to_string()]),
             rows: keys.into_iter().map(|key| json!({ "key": key })).collect(),
@@ -282,7 +409,12 @@ impl DatabaseAdapter for RedisAdapter {
     }
 }
 
-async fn scan_keys(conn: &mut MultiplexedConnection, pattern: &str) -> Result<Vec<String>> {
+/// 扫描 keys，最多返回 `cap` 个；返回 (keys, 是否因上限截断)。
+async fn scan_keys(
+    conn: &mut MultiplexedConnection,
+    pattern: &str,
+    cap: usize,
+) -> Result<(Vec<String>, bool)> {
     let mut cursor = 0_u64;
     let mut keys = Vec::new();
     loop {
@@ -295,12 +427,16 @@ async fn scan_keys(conn: &mut MultiplexedConnection, pattern: &str) -> Result<Ve
             .query_async(conn)
             .await?;
         keys.extend(batch);
+        if keys.len() >= cap {
+            keys.truncate(cap);
+            return Ok((keys, next_cursor != 0));
+        }
         if next_cursor == 0 {
             break;
         }
         cursor = next_cursor;
     }
-    Ok(keys)
+    Ok((keys, false))
 }
 
 fn redis_value_to_json(value: RedisValue) -> Value {

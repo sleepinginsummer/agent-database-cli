@@ -2,6 +2,7 @@ use crate::types::OutputFormat;
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::Value;
+use unicode_width::UnicodeWidthStr;
 
 pub fn write_output<T: Serialize>(data: &T, format: OutputFormat) -> Result<()> {
     match format {
@@ -35,9 +36,10 @@ fn format_table(data: &Value) -> String {
         })
         .collect();
     let mut columns: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for row in &objects {
         for key in row.keys() {
-            if !columns.contains(key) {
+            if seen.insert(key.clone()) {
                 columns.push(key.clone());
             }
         }
@@ -47,10 +49,10 @@ fn format_table(data: &Value) -> String {
         .map(|column| {
             let cell_width = objects
                 .iter()
-                .map(|row| stringify_cell(row.get(column)).len())
+                .map(|row| stringify_cell(row.get(column)).width())
                 .max()
                 .unwrap_or(0);
-            column.len().max(cell_width)
+            column.width().max(cell_width)
         })
         .collect();
     let header = columns
@@ -89,6 +91,11 @@ fn stringify_cell(value: Option<&Value>) -> String {
     }
 }
 
+/// 按显示宽度补空格：CJK 字符占两列，按字节或字符数都会错位。
 fn pad(value: &str, width: usize) -> String {
-    format!("{value:<width$}")
+    let used = value.width();
+    if used >= width {
+        return value.to_string();
+    }
+    format!("{value}{}", " ".repeat(width - used))
 }

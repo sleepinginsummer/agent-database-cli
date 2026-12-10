@@ -12,11 +12,17 @@ use url::Url;
 pub struct MySqlAdapter {
     url: String,
     pool: Option<Pool>,
+    /// 单次查询最多返回的行数，`0` 表示不限制。
+    max_rows: u64,
 }
 
 impl MySqlAdapter {
-    pub fn new(url: String) -> Self {
-        Self { url, pool: None }
+    pub fn new(url: String, max_rows: u64) -> Self {
+        Self {
+            url,
+            pool: None,
+            max_rows,
+        }
     }
 }
 
@@ -38,15 +44,30 @@ impl Drop for QueryConnection {
     }
 }
 
-/// 一个绝对截止时间覆盖排队取连接及完整读取结果，超时只影响当前连接。
+/// 不限制行数的版本，保留给测试与内部探测。
 pub async fn query_with_pool(pool: &Pool, command: &str, deadline: Instant) -> Result<QueryResult> {
+    query_with_pool_limited(pool, command, deadline, 0).await
+}
+
+/// 一个绝对截止时间覆盖排队取连接及完整读取结果，超时只影响当前连接。
+pub async fn query_with_pool_limited(
+    pool: &Pool,
+    command: &str,
+    deadline: Instant,
+    max_rows: u64,
+) -> Result<QueryResult> {
     let conn = timeout_at(deadline, pool.get_conn())
         .await
         .map_err(|_| timeout_error())??;
     let mut conn = QueryConnection(Some(conn));
-    let rows: Vec<Row> = match timeout_at(
+    let cap = if max_rows == 0 {
+        usize::MAX
+    } else {
+        max_rows as usize
+    };
+    let (rows, truncated) = match timeout_at(
         deadline,
-        conn.0.as_mut().expect("查询连接存在").query(command),
+        read_rows(conn.0.as_mut().expect("查询连接存在"), command, cap),
     )
     .await
     {
@@ -56,7 +77,7 @@ pub async fn query_with_pool(pool: &Pool, command: &str, deadline: Instant) -> R
             return Err(timeout_error());
         }
     };
-    // query 已消费全部结果，此时归还连接不会等待服务端慢查询。
+    // 结果已读完或在上限处主动停止，此时归还连接不会等待服务端慢查询。
     drop(conn.0.take());
     let fields = rows
         .first()
@@ -69,10 +90,29 @@ pub async fn query_with_pool(pool: &Pool, command: &str, deadline: Instant) -> R
         .unwrap_or_default();
     let values = rows.into_iter().map(row_to_json).collect::<Vec<_>>();
     Ok(QueryResult {
+        truncated,
         row_count: Some(values.len() as u64),
         rows: values,
         fields: Some(fields),
     })
+}
+
+/// 流式读取结果并在上限处主动停止，避免 `select * from 大表` 一次性读进内存。
+async fn read_rows(conn: &mut Conn, command: &str, cap: usize) -> Result<(Vec<Row>, bool)> {
+    use futures::StreamExt;
+    let mut result = conn.query_iter(command).await?;
+    let mut rows = Vec::new();
+    let mut truncated = false;
+    if let Some(mut stream) = result.stream::<Row>().await? {
+        while let Some(row) = stream.next().await {
+            rows.push(row?);
+            if rows.len() >= cap {
+                truncated = stream.next().await.is_some();
+                break;
+            }
+        }
+    }
+    Ok((rows, truncated))
 }
 
 pub fn metadata_command(request: MetadataRequest) -> Result<String> {
@@ -101,7 +141,7 @@ impl DatabaseAdapter for MySqlAdapter {
                 tokio::spawn(async move {
                     log_cleanup(pool.disconnect().await.map_err(Into::into));
                 });
-                return Err(error);
+                return Err(with_tls_hint(error));
             }
             self.pool = Some(pool);
         }
@@ -121,10 +161,11 @@ impl DatabaseAdapter for MySqlAdapter {
 
     async fn execute(&mut self, command: &str) -> Result<QueryResult> {
         self.connect().await?;
-        query_with_pool(
+        query_with_pool_limited(
             self.pool.as_ref().expect("池已初始化"),
             command,
             Instant::now() + query_timeout(),
+            self.max_rows,
         )
         .await
     }
@@ -194,21 +235,44 @@ fn mysql_value_to_json(value: MyValue) -> Value {
     }
 }
 
+/// 云数据库常见 `require_secure_transport=ON`，裸 SQL 报错不好懂，顺手给出 URL 参数。
+fn with_tls_hint(error: anyhow::Error) -> anyhow::Error {
+    if error.to_string().contains("insecure transport") {
+        anyhow::anyhow!(
+            "{error}；该实例要求 TLS，请在 url 后追加 ?require_ssl=true（证书校验不过时再加 &verify_ca=false&verify_identity=false）"
+        )
+    } else {
+        error
+    }
+}
+
 fn normalize_mysql_url(value: &str) -> Result<String> {
     let mut parsed = Url::parse(value)?;
+    // 只保留 mysql_async 能识别的参数：之前把 `require_ssl`/`verify_ca` 过滤掉了，
+    // 需要 TLS 的实例（如开启 require_secure_transport 的 RDS）根本连不上。
     let supported = [
         "pool_min",
         "pool_max",
         "inactive_connection_ttl",
         "ttl_check_interval",
         "conn_ttl",
-        "tcp_keepalive_time_ms",
-        "tcp_connect_timeout_ms",
+        "abs_conn_ttl",
+        "abs_conn_ttl_jitter",
+        "tcp_keepalive",
+        "tcp_nodelay",
+        "wait_timeout",
+        "max_allowed_packet",
         "stmt_cache_size",
         "prefer_socket",
         "socket",
         "compression",
-        "ssl-mode",
+        "secure_auth",
+        "client_found_rows",
+        "reset_connection",
+        "enable_cleartext_plugin",
+        "require_ssl",
+        "verify_ca",
+        "verify_identity",
     ];
     let pairs = parsed
         .query_pairs()
@@ -217,12 +281,7 @@ fn normalize_mysql_url(value: &str) -> Result<String> {
         .collect::<Vec<_>>();
     parsed.set_query(None);
     if !pairs.is_empty() {
-        let query = pairs
-            .into_iter()
-            .map(|(key, value)| format!("{}={}", key, value))
-            .collect::<Vec<_>>()
-            .join("&");
-        parsed.set_query(Some(&query));
+        parsed.query_pairs_mut().extend_pairs(pairs);
     }
     Ok(parsed.to_string())
 }
@@ -255,6 +314,15 @@ mod tests {
             assert_eq!(opts.conn_ttl(), Some(Duration::from_secs(80)));
         }
         assert!(build_opts("mysql://localhost/db?pool_min=5&pool_max=2").is_err());
+    }
+
+    #[test]
+    fn tls_params_survive_url_normalization() {
+        let opts = build_opts(
+            "mysql://test:test@localhost/db?require_ssl=true&verify_ca=false&verify_identity=false",
+        )
+        .unwrap();
+        assert!(opts.ssl_opts().is_some(), "TLS 参数不能被过滤掉");
     }
 
     async fn integration_pool(max: usize) -> Pool {

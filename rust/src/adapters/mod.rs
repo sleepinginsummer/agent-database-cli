@@ -23,6 +23,7 @@ impl Operation {
             Self::Test => {
                 adapter.test().await?;
                 Ok(QueryResult {
+                    truncated: false,
                     rows: vec![],
                     fields: None,
                     row_count: None,
@@ -37,13 +38,14 @@ impl Operation {
         self,
         pool: &mysql_async::Pool,
         deadline: tokio::time::Instant,
+        max_rows: u64,
     ) -> Result<QueryResult> {
         let command = match self {
             Self::Test => "SELECT 1".to_string(),
             Self::Execute(command) => command,
             Self::Metadata(request) => mysql::metadata_command(request)?,
         };
-        mysql::query_with_pool(pool, &command, deadline).await
+        mysql::query_with_pool_limited(pool, &command, deadline, max_rows).await
     }
 }
 
@@ -63,15 +65,23 @@ pub trait DatabaseAdapter: Send {
 
 pub fn create_adapter(config: &DatabaseConfig) -> Result<Box<dyn DatabaseAdapter>> {
     match config.db_type {
-        DatabaseType::Mysql => Ok(Box::new(mysql::MySqlAdapter::new(config.url.clone()))),
-        DatabaseType::Postgres => Ok(Box::new(postgres::PostgresAdapter::new(config.url.clone()))),
+        DatabaseType::Mysql => Ok(Box::new(mysql::MySqlAdapter::new(
+            config.url.clone(),
+            config.max_rows_limit(),
+        ))),
+        DatabaseType::Postgres => Ok(Box::new(postgres::PostgresAdapter::new(
+            config.url.clone(),
+            config.max_rows_limit(),
+        ))),
         DatabaseType::Redis => Ok(Box::new(redis_driver::RedisAdapter::new(
             config.url.clone(),
             config.redis_cluster.clone(),
+            config.max_rows_limit(),
         ))),
         DatabaseType::Mongodb => Ok(Box::new(mongodb::MongoDbAdapter::new(
             config.url.clone(),
             config.database.clone(),
+            config.max_rows_limit(),
         ))),
         DatabaseType::Oracle => {
             if matches!(
@@ -80,6 +90,7 @@ pub fn create_adapter(config: &DatabaseConfig) -> Result<Box<dyn DatabaseAdapter
             ) {
                 Ok(Box::new(oracle_driver::OracleAdapter::new(
                     config.url.clone(),
+                    config.max_rows_limit(),
                 )))
             } else {
                 Ok(Box::new(oracle_sqlcl::OracleSqlclAdapter::new(
@@ -89,6 +100,7 @@ pub fn create_adapter(config: &DatabaseConfig) -> Result<Box<dyn DatabaseAdapter
                         .clone()
                         .unwrap_or_else(|| "sql".to_string()),
                     config.java_home.clone(),
+                    config.max_rows_limit(),
                 )))
             }
         }

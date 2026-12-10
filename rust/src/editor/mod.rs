@@ -37,6 +37,9 @@ pub struct EditorState {
 /// 状态文件所在目录的环境变量覆盖，只给测试用：避免测试碰到真实的运行时目录。
 pub const STATE_DIR_ENV: &str = "AGENT_DATABASE_CLI_EDITOR_STATE_DIR";
 
+/// 传给编辑服务子进程的令牌环境变量：比命令行参数安全，`ps` 看不到取值。
+pub const TOKEN_ENV: &str = "AGENT_DATABASE_CLI_EDITOR_TOKEN";
+
 /// 编辑服务状态文件：记录 pid、端口、令牌和页面地址。
 pub fn state_path() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os(STATE_DIR_ENV) {

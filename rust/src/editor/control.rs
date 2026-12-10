@@ -155,8 +155,8 @@ fn spawn_editor_process(port: u16, token: &str, config_path: &std::path::Path) -
         .arg("run")
         .arg("--port")
         .arg(port.to_string())
-        .arg("--token")
-        .arg(token)
+        // 令牌走环境变量：命令行参数会出现在 `ps` 输出里。
+        .env(super::TOKEN_ENV, token)
         .arg("--config-path")
         .arg(config_path.display().to_string())
         .stdin(Stdio::null())

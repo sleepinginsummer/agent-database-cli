@@ -17,24 +17,41 @@ pub struct OracleSqlclAdapter {
     url: String,
     sqlcl_path: String,
     java_home: Option<String>,
+    /// 单次查询最多返回的行数，`0` 表示不限制。
+    max_rows: u64,
 }
 
 impl OracleSqlclAdapter {
-    pub fn new(url: String, sqlcl_path: String, java_home: Option<String>) -> Self {
+    pub fn new(url: String, sqlcl_path: String, java_home: Option<String>, max_rows: u64) -> Self {
         Self {
             url,
             sqlcl_path,
             java_home,
+            max_rows,
         }
+    }
+
+    /// SQLcl 的 `pagesize 50000` 也可能吐出很多行，统一按上限裁剪。
+    fn apply_row_limit(&self, result: &mut QueryResult) -> bool {
+        if self.max_rows == 0 {
+            return false;
+        }
+        let cap = self.max_rows as usize;
+        if result.rows.len() <= cap {
+            return false;
+        }
+        result.rows.truncate(cap);
+        result.row_count = Some(result.rows.len() as u64);
+        true
     }
 
     async fn run_sqlcl(&self, command: &str) -> Result<QueryResult> {
         let markers = Markers::new();
         let dir = std::env::temp_dir().join(format!("agent-database-cli-sqlcl-{}", Uuid::new_v4()));
-        fs::create_dir_all(&dir)?;
+        create_private_dir(&dir)?;
         let _cleanup = ScriptDirectory(dir.clone());
         let script_path = dir.join("command.sql");
-        fs::write(&script_path, self.build_script(command, &markers))?;
+        write_private_script(&script_path, &self.build_script(command, &markers))?;
         self.spawn_sqlcl(&script_path, &markers).await
     }
 
@@ -69,10 +86,18 @@ impl OracleSqlclAdapter {
                 mask_secret(stderr.trim())
             );
         }
-        if contains_sqlcl_error(&combined) || !output.status.success() {
+        // 结果集里出现 `ORA-` 之类的字样不算失败：只检查标记区以外的输出和 stderr。
+        if contains_sqlcl_error(&stdout_without_result(&stdout, markers))
+            || contains_sqlcl_error(&stderr)
+            || !output.status.success()
+        {
             anyhow::bail!("{}", mask_secret(&format!("SQLcl 执行失败: {combined}")));
         }
-        parse_sqlcl_output(&stdout, markers)
+        let mut result = parse_sqlcl_output(&stdout, markers)?;
+        if self.apply_row_limit(&mut result) {
+            result.truncated = true;
+        }
+        Ok(result)
     }
 
     fn build_script(&self, command: &str, markers: &Markers) -> String {
@@ -127,6 +152,32 @@ impl DatabaseAdapter for OracleSqlclAdapter {
 }
 
 /// 请求取消也会执行清理，避免遗留含连接凭据的临时脚本。
+/// 清理上次强退留下的临时脚本目录；只动超过一天的，避免误删并发查询。
+pub(crate) fn cleanup_stale_script_dirs() {
+    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name
+            .to_string_lossy()
+            .starts_with("agent-database-cli-sqlcl-")
+        {
+            continue;
+        }
+        let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            continue;
+        };
+        if age >= std::time::Duration::from_secs(24 * 60 * 60) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 struct ScriptDirectory(PathBuf);
 
 impl Drop for ScriptDirectory {
@@ -155,16 +206,67 @@ fn quote_password(password: &str) -> String {
     format!("\"{}\"", password.replace('"', "\\\""))
 }
 fn percent_decode(value: &str) -> String {
-    url::form_urlencoded::parse(value.as_bytes())
-        .next()
-        .map(|(value, _)| value.into_owned())
-        .unwrap_or_else(|| value.to_string())
+    // userinfo 是 percent-encoding，不是表单编码：`+` 不能被解成空格。
+    percent_encoding::percent_decode_str(value)
+        .decode_utf8_lossy()
+        .into_owned()
 }
+
+/// ANSI 颜色码正则只编译一次。
+static ANSI_PATTERN: once_cell::sync::Lazy<regex::Regex> =
+    once_cell::sync::Lazy::new(|| regex::Regex::new(r"\x1b\[[0-9;]*m").expect("ANSI 正则必须合法"));
+
 fn strip_ansi(value: &str) -> String {
-    regex::Regex::new(r"\x1b\[[0-9;]*m")
-        .unwrap()
-        .replace_all(value, "")
-        .to_string()
+    ANSI_PATTERN.replace_all(value, "").to_string()
+}
+
+/// 结果集（begin..end 标记之间）里可能合法地出现 `ORA-` 之类字样，判定失败时要排除。
+fn stdout_without_result(stdout: &str, markers: &Markers) -> String {
+    let begin = stdout.find(&markers.begin);
+    let end = stdout
+        .find(&markers.end)
+        .map(|index| index + markers.end.len());
+    match (begin, end) {
+        (Some(begin), Some(end)) if end > begin => {
+            format!("{}\n{}", &stdout[..begin], &stdout[end..])
+        }
+        _ => stdout.to_string(),
+    }
+}
+
+/// 临时目录里是含明文连接串的脚本：目录 700、脚本 600。
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
+fn write_private_script(path: &Path, payload: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(payload.as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, payload)
+    }
 }
 fn contains_sqlcl_error(value: &str) -> bool {
     ["ORA-", "SP2-", "SQL Error"]
@@ -185,6 +287,7 @@ fn parse_sqlcl_output(stdout: &str, markers: &Markers) -> Result<QueryResult> {
     }
     let text = payload.trim();
     Ok(QueryResult {
+        truncated: false,
         rows: vec![serde_json::json!({ "output": text })],
         fields: Some(vec!["output".to_string()]),
         row_count: if text.is_empty() { Some(0) } else { Some(1) },
@@ -240,6 +343,7 @@ fn sqlcl_json_to_query_result(value: Value) -> QueryResult {
             })
             .filter(|fields| !fields.is_empty());
         return QueryResult {
+            truncated: false,
             row_count: Some(rows.len() as u64),
             rows,
             fields,
@@ -247,6 +351,7 @@ fn sqlcl_json_to_query_result(value: Value) -> QueryResult {
     }
     let rows = value.as_array().cloned().unwrap_or_else(|| vec![value]);
     QueryResult {
+        truncated: false,
         row_count: Some(rows.len() as u64),
         rows,
         fields: None,
@@ -284,6 +389,7 @@ mod tests {
                 "oracle://test:test@localhost/FREEPDB1".to_string(),
                 executable.to_string_lossy().into_owned(),
                 None,
+                0,
             );
             let (expire, expired) = tokio::sync::oneshot::channel::<()>();
             let query = tokio::spawn(async move {
@@ -373,11 +479,18 @@ Disconnected from Oracle Database
             "oracle://test%40user:p%40ss%2Fword@127.0.0.1:1521/service".to_string(),
             "sql".to_string(),
             None,
+            0,
         );
 
         assert_eq!(
             adapter.build_connect_string(),
             "test@user/\"p@ss/word\"@//127.0.0.1:1521/service"
         );
+    }
+
+    #[test]
+    fn percent_decode_keeps_plus_like_the_real_password() {
+        // 以前走 form_urlencoded，`+` 会被解成空格，导致口令错。
+        assert_eq!(percent_decode("p+ss%26word"), "p+ss&word");
     }
 }

@@ -29,7 +29,7 @@ pub enum OracleDriver {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DatabaseConfig {
     #[serde(rename = "type")]
     pub db_type: DatabaseType,
@@ -56,6 +56,18 @@ pub struct DatabaseConfig {
     pub readonly: Option<bool>,
     pub blacklist: Option<Vec<String>>,
     pub keep_alive_seconds: Option<u64>,
+    /// 单次查询最多返回的行数；显式写 0 表示不限制。
+    pub max_rows: Option<u64>,
+}
+
+/// 未显式配置时的查询行数上限：防止 `select * from 大表` 直接把 daemon 的内存吃光。
+pub const DEFAULT_MAX_ROWS: u64 = 10_000;
+
+impl DatabaseConfig {
+    /// 单次查询的行数上限；显式配置 0 表示不限制。
+    pub fn max_rows_limit(&self) -> u64 {
+        self.max_rows.unwrap_or(DEFAULT_MAX_ROWS)
+    }
 }
 
 // 分类元数据在反序列化时归一化；旧配置缺失或 null 字段时保持兼容。
@@ -114,7 +126,7 @@ mod classification_tests {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RedisClusterConfig {
     pub nodes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -122,13 +134,14 @@ pub struct RedisClusterConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RedisNodeAddress {
     pub host: String,
     pub port: u16,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SshTunnelConfig {
     pub host: String,
     pub port: Option<u16>,
@@ -140,9 +153,12 @@ pub struct SshTunnelConfig {
     pub passphrase: Option<String>,
     pub passphrase_ref: Option<String>,
     pub ready_timeout: Option<u64>,
+    /// SSH 主机密钥策略：off（不校验）/ accept-new（默认，首次记录后校验）/ strict（未知即拒绝）。
+    pub strict_host_key_checking: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppConfig {
     pub databases: HashMap<String, DatabaseConfig>,
 }
@@ -153,6 +169,9 @@ pub struct MetadataRequest {
     pub request_type: MetadataType,
     pub table: Option<String>,
     pub pattern: Option<String>,
+    /// keys/元信息全量扫描的上限，防止大 keyspace 撑爆内存。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -172,6 +191,13 @@ pub struct QueryResult {
     pub fields: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub row_count: Option<u64>,
+    /// 结果被行数上限截断时置位，避免调用方把部分结果当成全量。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

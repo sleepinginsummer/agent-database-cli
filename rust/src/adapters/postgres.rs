@@ -7,6 +7,7 @@ use rustls::{DigitallySignedStruct, SignatureScheme};
 use serde_json::{Map, Value};
 use std::sync::Arc;
 use tokio_postgres::config::SslMode;
+use tokio_postgres::types::Type;
 use tokio_postgres::{Client, Config as PgConfig, NoTls, Row};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -18,31 +19,94 @@ enum SslPlan {
 pub struct PostgresAdapter {
     url: String,
     client: Option<Client>,
+    /// 单次查询最多返回的行数，`0` 表示不限制。
+    max_rows: u64,
 }
 
 impl PostgresAdapter {
-    pub fn new(url: String) -> Self {
-        Self { url, client: None }
+    pub fn new(url: String, max_rows: u64) -> Self {
+        Self {
+            url,
+            client: None,
+            max_rows,
+        }
     }
 
     async fn query(&mut self, command: &str) -> Result<QueryResult> {
-        self.connect().await?;
-        let rows = self.client.as_ref().unwrap().query(command, &[]).await?;
+        let cap = if self.max_rows == 0 {
+            usize::MAX
+        } else {
+            self.max_rows as usize
+        };
+        let mut truncated = false;
+        let rows = self.stream_rows(command, cap, &mut truncated).await?;
         let fields = rows
             .first()
             .map(|row| {
                 row.columns()
                     .iter()
-                    .map(|c| c.name().to_string())
+                    .map(|column| column.name().to_string())
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
         let values = rows.iter().map(row_to_json).collect::<Vec<_>>();
         Ok(QueryResult {
+            truncated,
             row_count: Some(values.len() as u64),
             rows: values,
             fields: Some(fields),
         })
+    }
+
+    /// 流式读取并在上限处停下，避免大表把 daemon 的内存撑爆。
+    async fn stream_rows(
+        &mut self,
+        command: &str,
+        cap: usize,
+        truncated: &mut bool,
+    ) -> Result<Vec<Row>> {
+        self.connect().await?;
+        match self.collect_rows(command, cap, truncated).await {
+            Ok(rows) => Ok(rows),
+            Err(error) => {
+                // 连接被服务端或网络断开时，坏连接会一直留在缓存里；丢掉重连再试一次。
+                if !self
+                    .client
+                    .as_ref()
+                    .is_some_and(|client| client.is_closed())
+                {
+                    return Err(error);
+                }
+                self.client = None;
+                self.connect().await?;
+                *truncated = false;
+                self.collect_rows(command, cap, truncated).await
+            }
+        }
+    }
+
+    async fn collect_rows(
+        &mut self,
+        command: &str,
+        cap: usize,
+        truncated: &mut bool,
+    ) -> Result<Vec<Row>> {
+        use futures::StreamExt;
+        let client = self.client.as_ref().expect("连接已建立");
+        let params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = Vec::new();
+        let stream = client.query_raw(command, params).await?;
+        futures::pin_mut!(stream);
+        let mut rows = Vec::new();
+        while let Some(item) = stream.next().await {
+            rows.push(item?);
+            if rows.len() >= cap {
+                if stream.next().await.is_some() {
+                    *truncated = true;
+                }
+                break;
+            }
+        }
+        Ok(rows)
     }
 }
 
@@ -205,6 +269,62 @@ fn row_to_json(row: &Row) -> Value {
 }
 
 fn cell_to_json(row: &Row, index: usize) -> Value {
+    // 先按列类型分派，否则 NUMERIC / 时间戳 / UUID / JSONB 都会落进 `<unsupported>`，
+    // 金额和时间的查询结果等于拿不回来。
+    match *row.columns()[index].type_() {
+        Type::NUMERIC => {
+            // NUMERIC 转字符串保精度；转 f64 会让金额失真。
+            if let Ok(value) = row.try_get::<_, Option<rust_decimal::Decimal>>(index) {
+                return value
+                    .map(|value| Value::String(value.to_string()))
+                    .unwrap_or(Value::Null);
+            }
+        }
+        Type::DATE => {
+            if let Ok(value) = row.try_get::<_, Option<chrono::NaiveDate>>(index) {
+                return value
+                    .map(|value| Value::String(value.to_string()))
+                    .unwrap_or(Value::Null);
+            }
+        }
+        Type::TIMESTAMP => {
+            if let Ok(value) = row.try_get::<_, Option<chrono::NaiveDateTime>>(index) {
+                return value
+                    .map(|value| Value::String(value.to_string()))
+                    .unwrap_or(Value::Null);
+            }
+        }
+        Type::TIMESTAMPTZ => {
+            if let Ok(value) = row.try_get::<_, Option<chrono::DateTime<chrono::Utc>>>(index) {
+                return value
+                    .map(|value| Value::String(value.to_rfc3339()))
+                    .unwrap_or(Value::Null);
+            }
+        }
+        Type::UUID => {
+            if let Ok(value) = row.try_get::<_, Option<uuid::Uuid>>(index) {
+                return value
+                    .map(|value| Value::String(value.to_string()))
+                    .unwrap_or(Value::Null);
+            }
+        }
+        Type::JSON | Type::JSONB => {
+            if let Ok(value) = row.try_get::<_, Option<Value>>(index) {
+                return value.unwrap_or(Value::Null);
+            }
+        }
+        Type::BYTEA => {
+            if let Ok(value) = row.try_get::<_, Option<Vec<u8>>>(index) {
+                return value
+                    .map(|value| {
+                        use base64::Engine;
+                        Value::String(base64::engine::general_purpose::STANDARD.encode(value))
+                    })
+                    .unwrap_or(Value::Null);
+            }
+        }
+        _ => {}
+    }
     if let Ok(value) = row.try_get::<_, Option<String>>(index) {
         return value.map(Value::String).unwrap_or(Value::Null);
     }

@@ -58,6 +58,9 @@ enum Commands {
         table: Option<String>,
         #[arg(long)]
         pattern: Option<String>,
+        /// 最多返回多少条（Redis keys 等元信息）；不传则用配置的 maxRows。
+        #[arg(long)]
+        limit: Option<u64>,
     },
     #[command(about = "重置指定数据库连接")]
     Reset {
@@ -148,11 +151,13 @@ async fn run() -> Result<()> {
             metadata_type,
             table,
             pattern,
+            limit,
         } => {
             let request = MetadataRequest {
                 request_type: parse_metadata_type(&metadata_type)?,
                 table,
                 pattern,
+                limit,
             };
             serde_json::to_value(runtime::run_metadata(&db, request).await?)?
         }
@@ -177,6 +182,8 @@ async fn run() -> Result<()> {
                 token,
                 config_path,
             } => {
+                // 父进程按环境变量传令牌；`--token` 保留给测试和手工调试。
+                let token = token.or_else(|| std::env::var(editor::TOKEN_ENV).ok());
                 editor::server::run_editor_server(port, token, config_path.map(PathBuf::from))
                     .await?;
                 serde_json::json!({ "stopped": true })
@@ -403,18 +410,33 @@ fn copy_dir_clean(source: &Path, target: &Path) -> Result<()> {
         if fs::symlink_metadata(target)?.file_type().is_symlink() {
             return Err(anyhow!("主安装目录不能是软链接: {}", target.display()));
         }
+    }
+    // 先完整复制到临时目录，成功后再替换；复制中途失败不会把旧 skill 删掉。
+    let staging = crate::config::unique_temp_path(target);
+    if staging.exists() {
+        fs::remove_dir_all(&staging)
+            .with_context(|| format!("清理临时目录失败: {}", staging.display()))?;
+    }
+    fs::create_dir_all(&staging)?;
+    copy_dir_contents(source, &staging)?;
+    if target.exists() || fs::symlink_metadata(target).is_ok() {
         fs::remove_dir_all(target)
             .with_context(|| format!("清理主安装目录失败: {}", target.display()))?;
     }
-    fs::create_dir_all(target)?;
+    fs::rename(&staging, target)
+        .with_context(|| format!("替换主安装目录失败: {}", target.display()))?;
+    Ok(())
+}
+
+fn copy_dir_contents(source: &Path, target: &Path) -> Result<()> {
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let src = entry.path();
         let dst = target.join(entry.file_name());
-        let meta = entry.file_type()?;
-        if meta.is_dir() {
-            copy_dir_clean(&src, &dst)?;
-        } else if meta.is_file() {
+        if entry.file_type()?.is_dir() {
+            fs::create_dir_all(&dst).with_context(|| format!("创建目录失败: {}", dst.display()))?;
+            copy_dir_contents(&src, &dst)?;
+        } else if entry.file_type()?.is_file() {
             fs::copy(&src, &dst).with_context(|| format!("复制文件失败: {}", src.display()))?;
         }
     }

@@ -3,6 +3,9 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { constants } from "node:os";
+
+const signals = constants.signals;
 
 const packageByPlatform = {
   "darwin-arm64": "@agent-database-cli/darwin-arm64",
@@ -53,4 +56,9 @@ if (result.error) {
   console.error(result.error.message);
   process.exit(1);
 }
-process.exit(result.status ?? 0);
+// 子进程被信号杀死时 status 是 null，不能当成成功退出（否则 CI 和调用方都不知道失败）。
+if (result.status === null) {
+  const signalNumber = result.signal ? signals[result.signal] : undefined;
+  process.exit(typeof signalNumber === "number" ? 128 + signalNumber : 1);
+}
+process.exit(result.status);

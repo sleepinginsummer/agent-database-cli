@@ -65,16 +65,109 @@ impl Drop for ActiveRequest {
     }
 }
 
+/// 单个 daemon 请求行的上限（1MB），超长直接拒绝，避免无界读取吃内存。
+const MAX_REQUEST_LINE_BYTES: usize = 1024 * 1024;
+/// 半开连接最多占用活动位多久。
+const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 按行读取并限制单行长度；返回值与 `read_line` 一致（读到的字节数语义）。
+async fn read_limited_line<R>(reader: &mut R, line: &mut String) -> Result<()>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(());
+        }
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let take = newline.map(|index| index + 1).unwrap_or(available.len());
+        if line.len() + take > MAX_REQUEST_LINE_BYTES {
+            anyhow::bail!("daemon 请求超过上限 {MAX_REQUEST_LINE_BYTES} 字节");
+        }
+        line.push_str(&String::from_utf8_lossy(&available[..take]));
+        reader.consume(take);
+        if newline.is_some() {
+            return Ok(());
+        }
+    }
+}
+
+/// 停止流程：置位 shutting_down → 等在途请求收尾（有上限）→ 关连接 → 删 socket/pid。
+async fn graceful_shutdown(
+    activity: Arc<StdMutex<DaemonActivity>>,
+    manager: Arc<Mutex<DaemonConfigManager>>,
+) {
+    activity.lock().expect("daemon 活动锁中毒").shutting_down = true;
+    let grace = timeout_from_env("AGENT_DB_DAEMON_STOP_GRACE_SECS", 5);
+    let deadline = Instant::now() + grace;
+    loop {
+        let remaining = activity
+            .lock()
+            .expect("daemon 活动锁中毒")
+            .active
+            .saturating_sub(1);
+        if remaining == 0 || Instant::now() >= deadline {
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    if let Err(error) = manager.lock().await.close_all().await {
+        debug_log(&format!("daemon 停止时关闭连接失败: {error}"));
+    }
+    #[cfg(unix)]
+    if let Ok(path) = crate::daemon::paths::socket_path() {
+        let _ = tokio::fs::remove_file(&path).await;
+    }
+    if let Ok(path) = crate::daemon::paths::pid_path() {
+        let _ = tokio::fs::remove_file(&path).await;
+    }
+    // 给当前 stop 请求的响应留出写回时间。
+    sleep(Duration::from_millis(20)).await;
+}
+
+/// 抢 pid 文件的排他锁，避免并发启动时两个 daemon 互删 socket。
+#[cfg(unix)]
+fn lock_pid_file(pid_path: &std::path::Path) -> Result<std::fs::File> {
+    use std::os::unix::io::AsRawFd;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(pid_path)?;
+    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if result != 0 {
+        anyhow::bail!("已有 daemon 在运行（pid 文件被占用）");
+    }
+    Ok(file)
+}
+
+/// 旧版本用过 `agent-database-cli-rs.*` 这组文件名，启动时顺手清掉。
+#[cfg(unix)]
+fn cleanup_legacy_runtime_files(dir: &std::path::Path) {
+    for name in ["agent-database-cli-rs.pid", "agent-database-cli-rs.sock"] {
+        let path = dir.join(name);
+        if path.exists() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 pub async fn run_server() -> Result<()> {
     #[cfg(unix)]
     {
         let runtime_dir = runtime_dir()?;
         tokio::fs::create_dir_all(&runtime_dir).await?;
+        cleanup_legacy_runtime_files(&runtime_dir);
+        let pid_path = crate::daemon::paths::pid_path()?;
+        // 先抢 pid 锁再动 socket：并发启动时不会互相删掉对方的 socket。
+        let _pid_lock = lock_pid_file(&pid_path)?;
+        tokio::fs::write(&pid_path, std::process::id().to_string()).await?;
         let socket_path = crate::daemon::paths::socket_path()?;
         let _ = tokio::fs::remove_file(&socket_path).await;
         let listener = UnixListener::bind(&socket_path)?;
-        let pid_path = crate::daemon::paths::pid_path()?;
-        tokio::fs::write(&pid_path, std::process::id().to_string()).await?;
+        // 上次强退可能留下含明文连接串的 SQLcl 临时脚本，启动时清掉陈旧的。
+        crate::adapters::oracle_sqlcl::cleanup_stale_script_dirs();
 
         let manager = Arc::new(Mutex::new(DaemonConfigManager::new()));
         let activity = DaemonActivity::new();
@@ -142,8 +235,19 @@ where
 {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    reader.read_line(&mut line).await?;
-    let response = build_response(line.trim(), manager).await;
+    // 半开连接不能一直占着活动位；单行长度也要有上限，避免超长请求吃内存。
+    tokio::time::timeout(
+        REQUEST_READ_TIMEOUT,
+        read_limited_line(&mut reader, &mut line),
+    )
+    .await
+    .map_err(|_| {
+        anyhow::anyhow!(
+            "daemon 读取请求超时（{} 秒）",
+            REQUEST_READ_TIMEOUT.as_secs()
+        )
+    })??;
+    let response = build_response(line.trim(), manager, _active.0.clone()).await;
     let mut stream = reader.into_inner();
     stream
         .write_all(serde_json::to_string(&response)?.as_bytes())
@@ -153,7 +257,11 @@ where
     Ok(())
 }
 
-async fn build_response(payload: &str, manager: Arc<Mutex<DaemonConfigManager>>) -> DaemonResponse {
+async fn build_response(
+    payload: &str,
+    manager: Arc<Mutex<DaemonConfigManager>>,
+    activity: Arc<StdMutex<DaemonActivity>>,
+) -> DaemonResponse {
     let request = match serde_json::from_str::<DaemonRequest>(payload) {
         Ok(request) => request,
         Err(error) => {
@@ -166,7 +274,7 @@ async fn build_response(payload: &str, manager: Arc<Mutex<DaemonConfigManager>>)
     };
 
     // 单个请求内部的业务错误必须通过协议写回，避免客户端误报 daemon 无响应。
-    match AssertUnwindSafe(handle_request(request, manager))
+    match AssertUnwindSafe(handle_request(request, manager, activity))
         .catch_unwind()
         .await
     {
@@ -191,6 +299,7 @@ async fn build_response(payload: &str, manager: Arc<Mutex<DaemonConfigManager>>)
 async fn handle_request(
     request: DaemonRequest,
     manager: Arc<Mutex<DaemonConfigManager>>,
+    activity: Arc<StdMutex<DaemonActivity>>,
 ) -> Result<Value> {
     match request.action {
         DaemonAction::Status => {
@@ -201,8 +310,10 @@ async fn handle_request(
             }
         }
         DaemonAction::Stop => {
-            tokio::spawn(async {
-                sleep(Duration::from_millis(20)).await;
+            // 优雅停止：先拒绝新请求、等在途请求收尾，再关连接、删 socket/pid。
+            // 直接 process::exit 会跳过 Drop，SQLcl 的临时脚本和连接都来不及清理。
+            tokio::spawn(async move {
+                graceful_shutdown(activity, manager).await;
                 std::process::exit(0);
             });
             Ok(json!({ "stopped": true }))

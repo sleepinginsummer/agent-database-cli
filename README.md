@@ -136,6 +136,7 @@ agent-database-cli list --group 生产环境 --tag 应用
 | `readonly` | 全部数据库 | `true` | 是否启用只读模式；仅在明确需要写入时才建议显式设为 `false` |
 | `blacklist` | 全部数据库 | 无 | 命令黑名单数组，大小写不敏感 |
 | `keepAliveSeconds` | 全部数据库 | `180` | 单个数据库连接空闲释放秒数 |
+| `maxRows` | 全部数据库 | `10000` | 单次查询最多返回多少行，超出部分丢弃并在输出里标 `truncated: true`；显式写 `0` 表示不限制 |
 
 PostgreSQL URL 支持 `sslmode` 参数：`disable`、`prefer`、`require`、`verify-ca`、`verify-full`。例如云数据库常用 `postgres://user:password@host:5432/app?sslmode=require`；生产环境需要校验证书时优先使用 `verify-full`。
 
@@ -174,9 +175,12 @@ SSH 隧道配置支持密码、私钥、密码加私钥、带通行短语的私�
 | `privateKey` | 无 | 私钥内容，可选，和 `privateKeyPath` 二选一 |
 | `passphrase` | 无 | 私钥通行短语，可选，仅配置私钥时允许使用 |
 | `passphraseRef` | 无 | 私钥通行短语的本地密文引用；首次使用明文 `passphrase` 时自动生成 |
-| `readyTimeout` | 无 | SSH 连接超时时间，单位毫秒，可选 |
+| `readyTimeout` | `10000` | SSH 连接超时时间，单位毫秒 |
+| `strictHostKeyChecking` | `accept-new` | 主机密钥策略：`accept-new` 首次记录指纹、之后不一致即拒绝；`strict` 未知主机直接拒绝；`off` 不校验（不推荐） |
 
 敏感信息会在首次使用对应连接时被动加密保存。数据库 URL 中的明文密码、`sshTunnel.password` 和 `sshTunnel.passphrase` 会写入配置目录下的 `secrets.json`，本地密钥写入 `secret.key`，并把配置中的明文字段清空或移除密码内容后写入对应 `*Ref`。后续运行只通过引用解密到内存中使用；如需修改密码，把明文字段重新填成新值，下次使用会覆盖旧密文。
+
+威胁模型说明：`secret.key` 和 `secrets.json` 放在同一个目录、权限都是 `600`。这层加密防的是「配置文件被误提交或被分享出去」，不防「本机上的其他进程/其他用户以你的身份读取文件」——能读到这两个文件的人就能解密。需要更强隔离时，请把配置目录放在加密盘或独立用户下。
 
 安全策略：
 
@@ -186,6 +190,7 @@ SSH 隧道配置支持密码、私钥、密码加私钥、带通行短语的私�
 | 只读默认值 | 默认启用只读模式，未显式配置 `readonly` 时也会拒绝写操作 |
 | 推荐用法 | 所有数据库连接默认保持只读，需要变更数据时，让 AI 先给出对应 SQL 或命令，再由你确认后执行 |
 | 写入配置 | 某个连接确实需要写入时，再单独将该连接配置为 `readonly: false` |
+| 只读补充拦截 | 通过 SELECT 调用带副作用的函数（`pg_terminate_backend`、`setval`、`lo_export` 等）在只读模式下同样拒绝 |
 
 参考配置：
 

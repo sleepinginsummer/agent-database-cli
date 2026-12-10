@@ -24,13 +24,79 @@ pub fn load_config(path: Option<PathBuf>) -> Result<AppConfig> {
         Some(path) => path,
         None => resolve_config_path()?,
     };
-    migrate_plain_secrets(&path)?;
     let raw = fs::read_to_string(&path)
         .with_context(|| format!("读取配置文件失败: {}", path.display()))?;
-    let mut config: AppConfig = serde_json::from_str(&raw).context("配置文件不是合法 JSON")?;
+    let mut root: Value = serde_json::from_str(&raw).context("配置文件不是合法 JSON")?;
+    // 迁移就地完成，只解析一次；只有确实迁移过才回写文件。
+    if migrate_plain_secrets(&path, &mut root)? {
+        write_config_atomic(&path, &root)?;
+    }
+    let mut config: AppConfig = serde_json::from_value(root).context("配置文件不是合法 JSON")?;
     resolve_secret_refs(&path, &mut config)?;
     validate_config(&config)?;
     Ok(config)
+}
+
+/// 读取配置；文件不存在返回 `None`，存在但读不动或解析失败仍然报错。
+///
+/// `list` 之类的读命令用它区分「没有配置」（正常空列表）和「配置坏了」（必须报错）。
+pub fn load_config_if_exists(path: Option<PathBuf>) -> Result<Option<AppConfig>> {
+    let path = match path {
+        Some(path) => path,
+        None => resolve_config_path()?,
+    };
+    if !path.exists() {
+        return Ok(None);
+    }
+    load_config(Some(path)).map(Some)
+}
+
+/// 先写临时文件再原子替换；临时名带进程号与随机串，避免并发迁移互相覆盖。
+fn write_config_atomic(path: &Path, root: &Value) -> Result<()> {
+    let tmp = unique_temp_path(path);
+    let payload = serde_json::to_vec_pretty(root)?;
+    if let Err(error) = write_private_file(&tmp, &payload) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error).with_context(|| format!("写入临时配置文件失败: {}", tmp.display()));
+    }
+    fs::rename(&tmp, path).with_context(|| format!("替换配置文件失败: {}", path.display()))?;
+    Ok(())
+}
+
+/// 配置文件同目录下的唯一临时名，编辑器与迁移共用，避免撞同一个 `*.tmp`。
+pub(crate) fn unique_temp_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "config.json".to_string());
+    path.with_file_name(format!(
+        "{name}.tmp-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ))
+}
+
+/// 配置里可能有明文凭据（迁移前的旧配置），新建文件时直接按 600 落盘。
+pub(crate) fn write_private_file(path: &Path, payload: &[u8]) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(payload)?;
+        file.flush()?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, payload)?;
+        Ok(())
+    }
 }
 
 pub fn validate_config(config: &AppConfig) -> Result<()> {
@@ -44,6 +110,7 @@ fn validate_database_config(name: &str, db: &DatabaseConfig) -> Result<()> {
     if db.url.trim().is_empty() {
         anyhow::bail!("数据库配置 {name} 必须提供 url");
     }
+    validate_database_url(name, db)?;
     if db.redis_cluster.is_some() && db.db_type != DatabaseType::Redis {
         anyhow::bail!("数据库配置 {name} 只有 redis 类型允许配置 redisCluster");
     }
@@ -85,6 +152,16 @@ fn validate_database_config(name: &str, db: &DatabaseConfig) -> Result<()> {
         if tunnel.username.trim().is_empty() {
             anyhow::bail!("数据库配置 {name} 的 sshTunnel.username 必须是非空字符串");
         }
+        if let Some(policy) = &tunnel.strict_host_key_checking {
+            if !matches!(
+                policy.trim().to_ascii_lowercase().as_str(),
+                "off" | "no" | "never" | "accept-new" | "strict" | "yes" | "always"
+            ) {
+                anyhow::bail!(
+                    "数据库配置 {name} 的 sshTunnel.strictHostKeyChecking 只支持 off / accept-new / strict"
+                );
+            }
+        }
         if tunnel.password.as_deref() == Some("") && tunnel.password_ref.is_none() {
             anyhow::bail!("数据库配置 {name} 的 sshTunnel.password 不能为空字符串");
         }
@@ -121,6 +198,44 @@ fn validate_database_config(name: &str, db: &DatabaseConfig) -> Result<()> {
     Ok(())
 }
 
+/// 校验 URL 能解析、scheme 与声明的类型一致、且带 host。
+///
+/// 之前只检查非空，非法 URL 会一路跑到驱动里 `expect` 触发 panic（错误信息还误导成"已校验"）。
+fn validate_database_url(name: &str, db: &DatabaseConfig) -> Result<()> {
+    if db.db_type == DatabaseType::Mongodb && crate::ssh_tunnel::is_mongo_multi_host_url(&db.url) {
+        if !db.url.starts_with("mongodb://") {
+            anyhow::bail!("数据库配置 {name} 的 MongoDB 多 host url 必须以 mongodb:// 开头");
+        }
+        return Ok(());
+    }
+    let parsed =
+        Url::parse(&db.url).with_context(|| format!("数据库配置 {name} 的 url 不是合法 URL"))?;
+    let expected: &[&str] = match db.db_type {
+        DatabaseType::Mysql => &["mysql"],
+        DatabaseType::Postgres => &["postgres", "postgresql"],
+        DatabaseType::Redis => &["redis", "rediss"],
+        DatabaseType::Oracle => &["oracle"],
+        DatabaseType::Mongodb => &["mongodb", "mongodb+srv"],
+    };
+    if !expected.contains(&parsed.scheme()) {
+        anyhow::bail!(
+            "数据库配置 {name} 的 url scheme 是 {}，与类型 {:?} 不匹配（应为 {}）",
+            parsed.scheme(),
+            db.db_type,
+            expected.join(" / ")
+        );
+    }
+    if parsed.scheme() == "mongodb+srv" {
+        // SRV 记录自带主机列表，不允许再写端口。
+        if parsed.port().is_some() {
+            anyhow::bail!("数据库配置 {name} 的 mongodb+srv url 不能指定端口");
+        }
+    } else if parsed.host_str().unwrap_or_default().is_empty() {
+        anyhow::bail!("数据库配置 {name} 的 url 必须包含 host");
+    }
+    Ok(())
+}
+
 pub fn get_database_config<'a>(config: &'a AppConfig, name: &str) -> Result<&'a DatabaseConfig> {
     config
         .databases
@@ -136,10 +251,7 @@ fn secret_ref_for(db_name: &str, field: &str) -> String {
     format!("{SECRET_REF_PREFIX}{db_name}:{field}")
 }
 
-fn migrate_plain_secrets(path: &Path) -> Result<()> {
-    let raw = fs::read_to_string(path)
-        .with_context(|| format!("读取配置文件失败: {}", path.display()))?;
-    let mut root: Value = serde_json::from_str(&raw).context("配置文件不是合法 JSON")?;
+fn migrate_plain_secrets(path: &Path, root: &mut Value) -> Result<bool> {
     let databases = root
         .get_mut("databases")
         .and_then(Value::as_object_mut)
@@ -166,12 +278,7 @@ fn migrate_plain_secrets(path: &Path) -> Result<()> {
             migrated = true;
         }
     }
-    if migrated {
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(&root)?)?;
-        fs::rename(tmp, path)?;
-    }
-    Ok(())
+    Ok(migrated)
 }
 
 fn migrate_url_password(
@@ -191,7 +298,11 @@ fn migrate_url_password(
     if password.trim().is_empty() {
         return Ok(false);
     }
-    let password = password.to_string();
+    // `Url::password()` 返回的是百分号编码后的切片，存密文前先解回真实密码，
+    // 否则回填时 `set_password` 会再编码一次，含 %xx 的密码会被改坏。
+    let password = percent_encoding::percent_decode_str(password)
+        .decode_utf8_lossy()
+        .into_owned();
     let password_ref = object
         .get("passwordRef")
         .and_then(Value::as_str)
@@ -357,5 +468,47 @@ mod tests {
         let raw = fs::read_to_string(&path).expect("读取配置失败");
         assert!(!raw.contains("ssh-secret"));
         assert!(!raw.contains("key-secret"));
+    }
+
+    #[test]
+    fn missing_config_is_none_but_broken_config_errors() {
+        let (_dir, path) = temp_config_path("list-errors");
+        assert!(load_config_if_exists(Some(path.clone())).unwrap().is_none());
+
+        fs::write(&path, "{ not json").unwrap();
+        let error = load_config_if_exists(Some(path)).unwrap_err().to_string();
+        assert!(error.contains("合法 JSON"), "错误信息: {error}");
+    }
+
+    #[test]
+    fn rejects_url_scheme_mismatch() {
+        let mut config: AppConfig = serde_json::from_value(serde_json::json!({
+            "databases": {
+                "wrong": { "type": "postgres", "url": "mysql://user@127.0.0.1:3306/app" }
+            }
+        }))
+        .unwrap();
+        let error = validate_config(&config).unwrap_err().to_string();
+        assert!(error.contains("不匹配"), "错误信息: {error}");
+
+        config.databases.get_mut("wrong").unwrap().url =
+            "postgres://user@127.0.0.1:5432/app".to_string();
+        validate_config(&config).unwrap();
+    }
+
+    #[test]
+    fn rejects_unknown_config_fields_instead_of_dropping_them() {
+        let error = serde_json::from_value::<AppConfig>(serde_json::json!({
+            "databases": {
+                "typo": {
+                    "type": "mysql",
+                    "url": "mysql://user@127.0.0.1:3306/app",
+                    "keepalive_seconds": 60
+                }
+            }
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("keepalive_seconds"), "错误信息: {error}");
     }
 }

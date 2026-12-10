@@ -270,7 +270,8 @@ async fn test_connection(path: &Path, body: &Value) -> Result<Value, ApiFailure>
         .map_err(|_| ApiFailure::bad_request("无法读取已保存的凭据，请重新填写后测试"))?;
     let manager = crate::daemon::connection_manager::ConnectionManager::new(config);
     // 给 HTTP 请求留出接收和回写时间；驱动原始错误可能包含凭据，不直接返回。
-    let result = timeout(Duration::from_secs(10), manager.test(name)).await;
+    // 这个超时同时覆盖 SSH 隧道建立 + 连接测试，慢跳板机上 10 秒会误报失败。
+    let result = timeout(Duration::from_secs(20), manager.test(name)).await;
     match timeout(Duration::from_secs(1), manager.close_all()).await {
         Ok(Ok(())) => {}
         Ok(Err(_)) => debug_log("测试连接清理失败"),

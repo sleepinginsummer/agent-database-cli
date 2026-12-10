@@ -53,7 +53,10 @@
   }
 
   function issueFor(name) {
-    return S.issues.filter((text) => text.indexOf(name) >= 0);
+    if (!name) return [];
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp("(^|[^A-Za-z0-9_$-])" + escaped + "($|[^A-Za-z0-9_$-])");
+    return S.issues.filter((text) => pattern.test(text));
   }
 
   /* ==========================================================
