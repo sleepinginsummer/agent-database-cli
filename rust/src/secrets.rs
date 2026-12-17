@@ -95,12 +95,19 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes)?;
-    #[cfg(unix)]
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-    fs::rename(tmp, path)?;
-    Ok(())
+    // 临时名带进程号与随机串：并发写入 secret.key / secrets.json 时不互相覆盖或抢同一个临时文件。
+    let tmp = crate::config::unique_temp_path(path);
+    let result = (|| -> Result<()> {
+        fs::write(&tmp, bytes)?;
+        #[cfg(unix)]
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 pub fn encrypt_secret(config_path: &Path, secret_ref: &str, plaintext: &str) -> Result<()> {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1
+
+- `secret.key` / `secrets.json` 写入改用带进程号与 UUID 的唯一临时名，写入或替换失败时清理临时文件，避免并发保存时争用同一个 `*.tmp`。
+- 验证：`cargo test` 69 项通过、5 项实库测试忽略；`cargo check`、`cargo fmt --check` 通过。
+
 ## 0.6.0
 
 凭据与安全：
