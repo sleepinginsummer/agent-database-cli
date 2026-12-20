@@ -8,7 +8,7 @@ MySQL · PostgreSQL · Redis · Oracle · MongoDB · 只读模式 · 命令黑�
 
 <p>
   <img src="https://img.shields.io/badge/CLI-agent--database--cli-2ea44f" alt="CLI agent-database-cli">
-  <img src="https://img.shields.io/badge/License-MIT-green" alt="License MIT">
+  <img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License MITNC-1.0">
   <img src="https://img.shields.io/badge/Node.js-%3E%3D20-339933?logo=node.js&logoColor=white" alt="Node.js >=20">
   <img src="https://img.shields.io/badge/npm-%3E%3D10-CB3837?logo=npm&logoColor=white" alt="npm >=10">
   <img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6" alt="sys win/mac/linux">
@@ -460,7 +460,7 @@ rm -rf ~/.agent-database-cli
 
 ## 许可证
 
-[MIT](LICENSE)
+[MITNC-1.0](LICENSE)
 
 ## 友情链接
 

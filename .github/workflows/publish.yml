@@ -95,6 +95,7 @@ jobs:
           mkdir -p "$PKG_DIR/bin"
           cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "$PKG_DIR/bin/${{ matrix.binary }}"
           chmod +x "$PKG_DIR/bin/${{ matrix.binary }}" || true
+          cp LICENSE "$PKG_DIR/LICENSE"
           sed \
             -e "s#__NAME__#@agent-database-cli/${{ matrix.package }}#g" \
             -e "s#__VERSION__#${VERSION}#g" \

@@ -2,7 +2,7 @@
   "name": "__NAME__",
   "version": "__VERSION__",
   "description": "Platform binary for agent-database-cli (__TARGET__)",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "os": [
     "__OS__"
   ],
@@ -10,7 +10,8 @@
     "__CPU__"
   ],
   "files": [
-    "bin"
+    "bin",
+    "LICENSE"
   ],
   "publishConfig": {
     "access": "public"
