@@ -11,8 +11,9 @@ mod types;
 mod utils;
 
 use anyhow::{anyhow, Context, Result};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -21,10 +22,58 @@ use types::{MetadataRequest, MetadataType, OutputFormat};
 #[derive(Parser)]
 #[command(name = "agent-database-cli", version, about = "统一数据库命令行工具")]
 struct Cli {
-    #[arg(long, default_value = "json", value_parser = ["json", "table"])]
+    #[arg(long, global = true, default_value = "json", value_parser = ["json", "table"])]
     format: String,
     #[command(subcommand)]
     command: Commands,
+}
+
+// 同名选项在各子命令中取值个数一致。仅用定义跳过值，合法性仍由 clap 校验。
+fn takes_value(command: &clap::Command, name: &str) -> Option<bool> {
+    command
+        .get_arguments()
+        .find(|arg| arg.get_long() == Some(name))
+        .map(|arg| arg.get_action().takes_values())
+        .or_else(|| {
+            command
+                .get_subcommands()
+                .find_map(|sub| takes_value(sub, name))
+        })
+}
+
+fn parse_cli(args: impl IntoIterator<Item = impl Into<OsString>>) -> clap::error::Result<Cli> {
+    let mut args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    let root = Cli::command();
+    let mut command = &root;
+    let mut next = 1;
+    let mut index = 1;
+    // 只前移子命令，所有选项留在同一层，避免跨层重复的 --format 被覆盖。
+    while command.has_subcommands() && index < args.len() {
+        let Some(token) = args[index].to_str() else {
+            break;
+        };
+        if let Some(sub) = command.find_subcommand(token) {
+            args[next..=index].rotate_right(1);
+            command = sub;
+            next += 1;
+        } else if let Some(option) = token.strip_prefix("--") {
+            let name = option.split('=').next().unwrap();
+            // 遇到 --、未知选项或帮助参数时停止，不跨过它们寻找子命令。
+            let Some(uses_value) = takes_value(&root, name) else {
+                break;
+            };
+            if uses_value && !option.contains('=') {
+                index += 1;
+                if args.get(index).is_some_and(|v| v == "--") {
+                    break;
+                }
+            }
+        } else {
+            break;
+        }
+        index += 1;
+    }
+    Cli::try_parse_from(args)
 }
 
 #[derive(Subcommand)]
@@ -136,7 +185,7 @@ async fn main() {
 }
 
 async fn run() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = parse_cli(env::args_os()).unwrap_or_else(|error| error.exit());
     let format = parse_output_format(&cli.format)?;
     let data = match cli.command {
         Commands::List { group, tag } => {
@@ -196,8 +245,93 @@ async fn run() -> Result<()> {
 }
 
 #[cfg(test)]
-mod classification_tests {
+mod cli_tests {
     use super::*;
+
+    #[test]
+    fn exec_preserves_values_in_any_order() {
+        let sql = "SELECT 'meta --format table exec --db'\n-- list";
+        let mut pairs = ["--db", "meta", "--command", sql, "--format", "table"];
+        for _ in 0..3 {
+            for i in (0..=pairs.len()).step_by(2) {
+                let mut args = pairs.to_vec();
+                args.insert(i, "exec");
+                let cli = parse_cli(std::iter::once("cli").chain(args)).unwrap();
+                assert_eq!(cli.format, "table");
+                assert!(matches!(cli.command, Commands::Execute { db, command }
+                    if db == "meta" && command == sql));
+            }
+            pairs.rotate_left(2);
+        }
+        let cli = parse_cli(["cli", "--command=--format=json", "exec", "--db=list"]).unwrap();
+        assert!(matches!(cli.command, Commands::Execute { db, command }
+            if db == "list" && command == "--format=json"));
+    }
+
+    #[test]
+    fn meta_and_nested_commands_accept_interleaved_options() {
+        let cli = parse_cli([
+            "cli",
+            "--pattern",
+            "exec",
+            "--limit=5",
+            "--type",
+            "keys",
+            "meta",
+            "--format=json",
+            "--db",
+            "cache",
+        ])
+        .unwrap();
+        assert!(
+            matches!(cli.command, Commands::Metadata { pattern, limit: Some(5), .. }
+            if pattern.as_deref() == Some("exec"))
+        );
+        let cli = parse_cli([
+            "cli",
+            "--no-open",
+            "editor",
+            "--port",
+            "8080",
+            "start",
+            "--format",
+            "table",
+        ])
+        .unwrap();
+        assert_eq!(cli.format, "table");
+        assert!(matches!(
+            cli.command,
+            Commands::Editor {
+                command: EditorCommands::Start {
+                    port: Some(8080),
+                    no_open: true
+                }
+            }
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_arguments_and_respects_end_of_options() {
+        for args in [
+            "--format json list --format=table",
+            "--db a test --db b",
+            "--unknown list",
+            "--db a list",
+            "--db --unknown test",
+            "--db test",
+            "--db a exec --command",
+            "-- list",
+            "--db -- test",
+            "list -- --format table",
+            "editor -- start",
+        ] {
+            assert!(
+                parse_cli(std::iter::once("cli").chain(args.split_whitespace())).is_err(),
+                "{args}"
+            );
+        }
+        assert!(parse_cli(["cli", "--tag", "exec", "list", "--"]).is_ok());
+    }
 
     #[test]
     fn list_parses_group_and_tag_in_either_order() {
@@ -219,7 +353,7 @@ mod classification_tests {
                 "生产",
             ],
         ] {
-            let cli = Cli::try_parse_from(args).unwrap();
+            let cli = parse_cli(args).unwrap();
             match cli.command {
                 Commands::List { group, tag } => {
                     assert_eq!(group.as_deref(), Some("生产"));
@@ -233,7 +367,7 @@ mod classification_tests {
             vec!["agent-database-cli", "list", "--group", " "],
             vec!["agent-database-cli", "list", "--tag", "a", "--tag", "b"],
         ] {
-            assert!(Cli::try_parse_from(args).is_err());
+            assert!(parse_cli(args).is_err());
         }
     }
 }

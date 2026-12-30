@@ -120,7 +120,7 @@ AGENT_DATABASE_CLI_CONFIG=/path/to/config.json agent-database-cli list
 
 ## 全局参数
 
-- `--format <format>`: 输出格式，支持 `json` 或 `table`，默认 `json`
+- `--format <format>` 默认 `json`，可选 `table`。它和 `--db`、`--command` 等具名参数可放在子命令前后，参数和值须成对，勿重复。以 `-` 开头的值用 `--参数=值`。
 - `--help`, `-h`: 输出帮助
 - `--version`, `-V`: 输出版本
 
@@ -186,13 +186,13 @@ agent-database-cli exec --db local-mongodb --command '{"find":{"collection":"use
 
 ## meta
 
-查询数据库元信息。
+用 `meta` 查元信息。
 
 ```bash
 agent-database-cli meta --db "<databaseName>" --type tables
 agent-database-cli meta --db "<databaseName>" --type columns --table users
 agent-database-cli meta --db "<databaseName>" --type collections
-agent-database-cli meta --db "<databaseName>" --type keys --pattern "user:*"
+agent-database-cli meta --db cache --type keys --pattern "user:*" --limit 50
 ```
 
 参数：
@@ -200,12 +200,12 @@ agent-database-cli meta --db "<databaseName>" --type keys --pattern "user:*"
 - `--db <name>`: 数据库配置名
 - `--type <type>`: `tables`、`columns`、`collections`、`keys`
 - `--table <table>`: `columns` 查询所需表名
-- `--pattern <pattern>`: Redis keys 匹配模式
+- Redis 前缀用 `--pattern "前缀*"`，`--limit N` 限条数，默认 `maxRows`
 
 返回值：
 
 - 成功时 stdout 输出查询结果
-- 当前数据库不支持的元信息类型会失败并返回错误
+- 类型不支持时报错
 
 ## daemon
 

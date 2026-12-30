@@ -90,6 +90,10 @@ agent-database-cli install-skill --dry-run
 agent-database-cli install-skill
 ```
 
+## 参数顺序
+
+`--format`（默认 `json`，可选 `table`）和子命令的具名参数可放在子命令前后，例如 `agent-database-cli --db demo meta --type tables --format table`。参数和值要相邻，不能重复指定。以 `-` 开头的值用 `--参数=值`，单独的 `--` 结束选项解析。
+
 ## 配置
 
 默认配置文件：

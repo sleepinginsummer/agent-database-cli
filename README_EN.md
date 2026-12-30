@@ -103,6 +103,10 @@ agent-database-cli install-skill --dry-run
 agent-database-cli install-skill
 ```
 
+## Option order
+
+`--format` (`json` by default, or `table`) and command-specific options can appear before or after the subcommand, as in `agent-database-cli --db demo meta --type tables --format table`. Keep each option with its value and specify it only once. Use `--option=value` for values starting with `-`. A standalone `--` ends option parsing.
+
 ## Configuration
 
 Default configuration file:
