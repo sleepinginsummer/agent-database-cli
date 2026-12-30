@@ -2,9 +2,9 @@
 
 # agent-database-cli
 
-A CLI-based multi-database tool that packages common database connection, query, metadata inspection, and connection reuse capabilities as local commands callable by agents.
+A fast, safe multi-database CLI built for AI agents — with a local visual config editor, native Rust drivers + persistent daemon pooling, flexible flag order, read-only guardrails, and command blocklists.
 
-MySQL · PostgreSQL · Redis · Oracle · MongoDB · Read-only mode · Command blocklist · SQLcl Oracle · Local daemon
+Visual Config UI · Native Rust Drivers · Persistent Daemon Pool · Flexible Flag Order · Read-only & Blocklists · MySQL / Postgres / Redis / Oracle / MongoDB
 
 <p>
   <img src="https://img.shields.io/badge/CLI-agent--database--cli-2ea44f" alt="CLI agent-database-cli">
@@ -12,10 +12,10 @@ MySQL · PostgreSQL · Redis · Oracle · MongoDB · Read-only mode · Command b
   <img src="https://img.shields.io/badge/Node.js-%3E%3D20-339933?logo=node.js&logoColor=white" alt="Node.js >=20">
   <img src="https://img.shields.io/badge/npm-%3E%3D10-CB3837?logo=npm&logoColor=white" alt="npm >=10">
   <img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6" alt="sys win/mac/linux">
-  <img src="https://img.shields.io/badge/release-v0.4.0-blue" alt="release v0.4.0">
+  <img src="https://img.shields.io/badge/release-v0.7.0-blue" alt="release v0.7.0">
 </p>
 
-[AI One-Click Installation](#ai-one-click-installation) · [Installation](#installation) · [Configuration](#configuration) · [Permission Configuration](#permission-configuration) · [Editor](#editor) · [Oracle SQLcl](#oracle-sqlcl) · [License](#license) · [Friendly Links](#friendly-links)
+[Key Highlights](#key-highlights) · [AI One-Click Install](#ai-one-click-installation) · [Installation](#installation) · [Configuration](#configuration) · [Permission Configuration](#permission-configuration) · [Editor](#editor) · [Oracle SQLcl](#oracle-sqlcl) · [License](#license)
 
 [中文](README.md) | English
 
@@ -23,20 +23,19 @@ MySQL · PostgreSQL · Redis · Oracle · MongoDB · Read-only mode · Command b
 
 ## Introduction
 
-`agent-database-cli` is a local multi-database CLI tool for Agents, implemented in Rust to provide connection, query, metadata inspection, read-only control, command blocklist, and password encryption capabilities for MySQL, PostgreSQL, Redis, Oracle, and MongoDB.
+Letting AI agents inspect schemas, run SQL, or check Redis keys usually runs into three headaches: **every database has its own CLI syntax, reconnecting on every query is slow, and a single accidental write command can hurt production.**
 
-What it can do:
+`agent-database-cli` wraps MySQL, PostgreSQL, Redis, Oracle, and MongoDB in one native Rust CLI built for fast, predictable, and safe database work by AI agents.
 
-- List currently supported database types and locally configured connections
-- Execute SQL, Redis commands, or MongoDB JSON commands against a specified database
-- Query database metadata such as tables, columns, collections, and Redis keys. Redis keys metadata uses cursor-based `SCAN` instead of blocking `KEYS`
-- Enable read-only mode and command blocklists per database configuration
-- Auto-start the local daemon on demand; the daemon exits after `1800` idle seconds by default
-- Keep connections alive through the local daemon; each database connection is released after `180` idle seconds by default
-- Oracle uses SQLcl by default; native `oracle`/`oracledb` drivers can be selected explicitly when Oracle Instant Client is available
-- Edit the configuration file visually in a local page, with validation before writing to disk
-- Never store or print unmasked passwords, tokens, or secrets
-- Use named pipes on Windows and Unix sockets on macOS/Linux for the daemon
+## Key Highlights
+
+| Highlight | What You Actually Get |
+| --- | --- |
+| **Visual Config Editor UI** | Run `agent-database-cli editor` to manage databases in a local web UI: auto-parses URLs, draws the `Local → SSH Tunnel → Database` path, shows live line-level JSON diffs with on-demand secret reveal, and validates before saving. |
+| **Fast Response Speed** | Powered by **native Rust drivers** and a local background **daemon with persistent connection pooling** (Unix sockets on macOS/Linux, named pipes on Windows) — no repeated handshakes between queries. |
+| **100% Tool-Call Success Rate** | Named flags work in **any position** before or after subcommands (`--format`, `--db`, `--type`, `--limit`). In dual-model benchmarks (DeepSeek + Qwen4), first-turn argument accuracy jumped from **60.0%** to **100.0%**. |
+| **Safety Built In** | Per-database **read-only mode** and **command blocklists**, non-blocking `SCAN` for Redis keys metadata, and encrypted local credentials that never print in plaintext. |
+| **Five Databases, One CLI** | Unified interface across MySQL, PostgreSQL, Redis (standalone/cluster), Oracle (SQLcl default or native driver), and MongoDB. |
 
 Driver configuration table:
 

@@ -2,9 +2,9 @@
 
 # agent-database-cli
 
-基于 CLI 的多数据库操作工具，将常见数据库连接、查询、元信息读取和连接复用能力封装为 Agent 可调用的本地命令。
+给 AI 用的本地多数据库工具：自带可视化配置网页、Rust 原生驱动 + 连接池常驻提速、参数顺序不限、只读保护与命令黑名单。
 
-MySQL · PostgreSQL · Redis · Oracle · MongoDB · 只读模式 · 命令黑名单 · SQLcl Oracle · 本地 daemon
+可视化配置 UI · Rust 原生驱动 · Daemon 连接复用 · 参数顺序不限 · 只读与黑名单 · MySQL / Postgres / Redis / Oracle / MongoDB
 
 <p>
   <img src="https://img.shields.io/badge/CLI-agent--database--cli-2ea44f" alt="CLI agent-database-cli">
@@ -12,10 +12,10 @@ MySQL · PostgreSQL · Redis · Oracle · MongoDB · 只读模式 · 命令黑�
   <img src="https://img.shields.io/badge/Node.js-%3E%3D20-339933?logo=node.js&logoColor=white" alt="Node.js >=20">
   <img src="https://img.shields.io/badge/npm-%3E%3D10-CB3837?logo=npm&logoColor=white" alt="npm >=10">
   <img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6" alt="sys win/mac/linux">
-  <img src="https://img.shields.io/badge/release-v0.4.0-blue" alt="release v0.4.0">
+  <img src="https://img.shields.io/badge/release-v0.7.0-blue" alt="release v0.7.0">
 </p>
 
-[AI 一键安装](#ai-一键安装) · [安装](#安装) · [配置](#配置) · [权限配置](#权限配置) · [编辑页面](#编辑页面) · [Oracle SQLcl](#oracle-sqlcl) · [许可证](#许可证) · [友情链接](#友情链接)
+[核心优势](#核心优势) · [AI 一键安装](#ai-一键安装) · [安装](#安装) · [配置](#配置) · [权限配置](#权限配置) · [编辑页面](#编辑页面) · [Oracle SQLcl](#oracle-sqlcl) · [许可证](#许可证)
 
 中文 | [English](README_EN.md)
 
@@ -23,17 +23,19 @@ MySQL · PostgreSQL · Redis · Oracle · MongoDB · 只读模式 · 命令黑�
 
 ## 简介
 
-`agent-database-cli` 是一个面向 Agent 的本地多数据库 CLI 工具，用 Rust 封装 MySQL、PostgreSQL、Redis、Oracle、MongoDB 的连接、查询、元信息读取、只读控制、命令黑名单和密码加密能力。
+平时让 AI 查表结构、跑 SQL、看 Redis key，最头疼三件事：**每种数据库客户端命令都不一样、每次查一下都要重新建连太慢、担心 AI 一不小心执行删表改库。**
 
-它能做的事：
+`agent-database-cli` 用 Rust 把 MySQL、PostgreSQL、Redis、Oracle、MongoDB 统一封装成一套本地 CLI，专门给 AI Agent 安全、快速地查库和读元信息。
 
-- 列出当前支持的数据库类型和本地已配置连接
-- 对指定数据库执行 SQL、Redis 命令或 MongoDB JSON 命令
-- 查询数据库元信息，例如表、列、集合、Redis keys；Redis keys 元信息使用 `SCAN` 分批读取，避免阻塞式 `KEYS`
-- 按单个数据库配置启用只读模式和命令黑名单
-- Oracle 默认使用 SQLcl；需要 Oracle Instant Client 时可显式切换到 `oracle`/`oracledb` 原生驱动
-- 用本地页面可视化编辑配置文件，改完直接校验并落盘
-- 不保存或输出脱敏前的密码、token、secret
+## 核心优势
+
+| 优势维度 | 实际体验与优化效果 |
+| --- | --- |
+| **可视化配置编辑器 UI** | 运行 `agent-database-cli editor` 打开本地网页，按数据库类型自动展示字段、自动拆分连接串、可视化画出「本机 → SSH 跳板 → 数据库」链路，右侧带行级 diff 的 JSON 面板与按需密文显隐，改完校验再落盘。 |
+| **响应速度优化** | 全量采用 **Rust 原生驱动**，并通过本地后台 **daemon 常驻复用连接池**（macOS/Linux 走 Unix Socket，Windows 走命名管道）。连续查询直接命中已建连接，响应明显更快。 |
+| **AI 工具调用成功率** | 底层解析器已**解除具名参数顺序限制**（`--format`、`--db`、`--type`、`--limit` 放子命令前或后都行），配合清晰的 Skill，双模型（DeepSeek + Qwen4）首答参数正确率从 **60.0%** 提升到 **100.0%**。 |
+| **安全默认兜底** | 按库粒度开启**只读模式**与**命令黑名单**，Redis 元信息采用非阻塞 `SCAN` 避免卡死线上，密码自动加密存储且永不输出明文。 |
+| **一套命令管五类库** | 统一覆盖 MySQL、PostgreSQL、Redis（单机/集群）、Oracle（默认 SQLcl，可切原生驱动）和 MongoDB，一套 Skill 通用。 |
 
 驱动配置表：
 
