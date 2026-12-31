@@ -7,11 +7,13 @@ description: 使用本地 agent-database-cli 安全操作已配置的数据库�
 
 `agent-database-cli` 是一个基于本地配置的多数据库命令行工具，用于让 AI 或用户安全地操作数据库。
 
-用户给出连接名和明确的只读查询时，第一步直接执行下面这一条命令。把完整查询作为 `--command` 的一个参数，保留引号和大小写。默认返回 JSON，表格才加 `--format table`。不先查帮助、列连接、测试连接、启动 daemon 或读取配置文件。危险操作仍按下文确认。
+用户给出连接名和明确的只读查询时，直接用 PATH 中的全局命令执行。第一条业务命令就是 `agent-database-cli exec`。不要先用 `which`、`command -v`、`npm` 或目录搜索定位程序，也不要预先查帮助、列连接、测试连接、启动 daemon 或读取配置。只有实际报找不到命令或用户要求诊断时才检查环境。危险操作仍按下文确认。
 
 ```bash
 agent-database-cli exec --db "<databaseName>" --command "<command>"
 ```
+
+把完整查询作为 `--command` 的一个参数，保留引号和大小写。默认返回 JSON，表格才加 `--format table`。
 
 只要求测试连接时用 `agent-database-cli test --db "<databaseName>"`。缺少连接名时才用 `list` 匹配。CLI 自动加载配置，手动读取配置文件前需要用户确认。
 
