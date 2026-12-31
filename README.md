@@ -143,7 +143,7 @@ agent-database-cli daemon status                                    # 查看连�
 npm run test:e2e
 ```
 
-每次改完可直接运行。无需 Docker 或数据库服务，只使用 Unix socket 和 `127.0.0.1` 随机端口上的 Redis 协议模拟端。测试忽略外部数据库配置，检查空配置、坏 JSON、连接列表、未知连接、只读和黑名单拦截、PING、中文和空值、服务端报错后继续查询，以及连接状态和重置。
+每次改完可直接运行。无需 Docker 或数据库服务，只使用 Unix socket 和 `127.0.0.1` 随机端口上的 Redis 协议模拟端。测试忽略外部数据库配置，检查空配置、坏 JSON、连接列表、未知连接、MySQL 与 PostgreSQL 方言边界、只读和黑名单拦截、PING、中文和空值、服务端报错后继续查询，以及连接状态和重置。被拒绝的命令必须在建立数据库连接前失败。
 
 ```bash
 npm run test:e2e:live -- "<连接名>"

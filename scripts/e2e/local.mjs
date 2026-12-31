@@ -60,14 +60,31 @@ export async function runLocal(call, config) {
   await once(server, 'listening');
   try {
     const db = { type: 'redis', url: `redis://127.0.0.1:${server.address().port}`, readonly: true, blacklist: ['exists'] };
-    writeFileSync(config, JSON.stringify({ databases: { cache: db } }));
-    assert.deepEqual((await call(['list'])).connections.map(c => c.name), ['cache']);
+    // SQL 校验必须先于建连。复用模拟端的监听地址，任何漏放都会留下 TCP 连接记录。
+    let acceptedSockets = 0;
+    server.on('connection', () => { acceptedSockets++; });
+    const mysql = { type: 'mysql', url: `mysql://fixture@127.0.0.1:${server.address().port}/fixture` };
+    const pg = { type: 'postgres', url: `postgres://fixture@127.0.0.1:${server.address().port}/fixture` };
+    const blocked = { ...pg, readonly: false, blacklist: ['update'] };
+    writeFileSync(config, JSON.stringify({ databases: { cache: db, mysql, pg, blocked } }));
+    assert.deepEqual((await call(['list'])).connections.map(c => c.name).sort(), ['blocked', 'cache', 'mysql', 'pg']);
     await call(['test', '--db', 'unknown'], { error: /未找到数据库配置: unknown/ });
     console.log('通过：空配置、错误 JSON、连接列表、未知连接');
 
     const query = (command, error) => call(['exec', '--db', 'cache', '--command', command], { error });
     await query('SET key value', /只读模式拒绝/);
     await query('EXISTS key', /黑名单拒绝/);
+    for (const [name, sql, error] of [
+      ['mysql', 'SELECT 1; -- 备注\nSELECT 2', /只读模式/],
+      ['mysql', 'SELECT 1--1; SELECT 2', /只读模式/],
+      ['mysql', 'SELECT 1 /*! INTO OUTFILE "fixture" */', /可执行注释/],
+      ['pg', 'SELECT 1 # 2; SELECT 3', /只读模式/],
+      ['pg', "SELECT '\\'; SELECT 2; -- '", /只读模式/],
+      ['blocked', 'SELECT 1; -- note\r\nUPDATE fixture SET n=1', /黑名单/],
+    ]) {
+      await call(['exec', '--db', name, '--command', sql], { error });
+    }
+    assert.equal(acceptedSockets, 0, '被拒绝的请求不应建立数据库连接');
     assert.deepEqual(requests, []);
     console.log('通过：只读和黑名单拦截，模拟端未收到命令');
 
