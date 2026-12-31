@@ -502,22 +502,38 @@ mod regression_invariants {
 
     #[test]
     fn marked_rows_and_errors_stay_separate_across_limits() {
-        let markers = Markers { begin: "<begin>".into(), end: "<end>".into() };
+        let markers = Markers {
+            begin: "<begin>".into(),
+            end: "<end>".into(),
+        };
         for newline in ["\n", "\r\n"] {
             for error in ["ORA-12345", "SP2-0001", "SQL Error"] {
                 for count in 0..=5 {
-                    let rows: Vec<_> = (0..count).map(|i| json!({"N": i, "S": format!("中{error}\n}}[")})).collect();
+                    let rows: Vec<_> = (0..count)
+                        .map(|i| json!({"N": i, "S": format!("中{error}\n}}[")}))
+                        .collect();
                     let payload = json!({"results": [{"columns": [{"name":"N"}, {"name":"S"}], "items": rows}]});
-                    let raw = format!("[0]{newline}<begin>{newline}SQL> {payload}{newline}done [1]<end>{{}}");
-                    assert!(!contains_sqlcl_error(&stdout_without_result(&raw, &markers)));
+                    let raw = format!(
+                        "[0]{newline}<begin>{newline}SQL> {payload}{newline}done [1]<end>{{}}"
+                    );
+                    assert!(!contains_sqlcl_error(&stdout_without_result(
+                        &raw, &markers
+                    )));
                     for outside in [format!("{error}{raw}"), format!("{raw}{error}")] {
-                        assert!(contains_sqlcl_error(&stdout_without_result(&outside, &markers)));
+                        assert!(contains_sqlcl_error(&stdout_without_result(
+                            &outside, &markers
+                        )));
                     }
                     for limit in 0..=6 {
-                        let adapter = OracleSqlclAdapter::new(String::new(), String::new(), None, limit);
+                        let adapter =
+                            OracleSqlclAdapter::new(String::new(), String::new(), None, limit);
                         let mut result = parse_sqlcl_output(&raw, &markers).unwrap();
                         assert_eq!(result.fields.as_ref().unwrap(), &["N", "S"]);
-                        let keep = if limit == 0 { count } else { count.min(limit as usize) };
+                        let keep = if limit == 0 {
+                            count
+                        } else {
+                            count.min(limit as usize)
+                        };
                         assert_eq!(adapter.apply_row_limit(&mut result), keep < count);
                         assert_eq!(result.rows, rows[..keep]);
                         assert_eq!(result.row_count, Some(keep as u64));
@@ -529,13 +545,24 @@ mod regression_invariants {
 
     #[test]
     fn userinfo_decodes_once_without_form_splitting() {
-        let parts = [("+", "+"), ("%2B", "+"), ("%26", "&"), ("%3D", "="),
-            ("%252F", "%2F"), ("%40", "@"), ("%E4%B8%AD", "中"), ("%20", " ")];
+        let parts = [
+            ("+", "+"),
+            ("%2B", "+"),
+            ("%26", "&"),
+            ("%3D", "="),
+            ("%252F", "%2F"),
+            ("%40", "@"),
+            ("%E4%B8%AD", "中"),
+            ("%20", " "),
+        ];
         for (a, left) in parts {
             for (b, right) in parts {
                 let url = format!("oracle://u:{a}{b}@db.test/service");
                 let adapter = OracleSqlclAdapter::new(url, String::new(), None, 0);
-                assert_eq!(adapter.build_connect_string(), format!("u/\"{left}{right}\"@//db.test:1521/service"));
+                assert_eq!(
+                    adapter.build_connect_string(),
+                    format!("u/\"{left}{right}\"@//db.test:1521/service")
+                );
             }
         }
     }

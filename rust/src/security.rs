@@ -133,11 +133,10 @@ pub fn normalize_command(command: &str) -> String {
 }
 
 pub fn get_command_head(command: &str, db_type: &DatabaseType) -> Result<String> {
-    let normalized = command;
     if *db_type == DatabaseType::Mongodb {
-        return Ok(get_mongo_command_name(&normalized)?.to_lowercase());
+        return Ok(get_mongo_command_name(command)?.to_lowercase());
     }
-    Ok(normalized
+    Ok(command
         .split_whitespace()
         .next()
         .unwrap_or("")
