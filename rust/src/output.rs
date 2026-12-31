@@ -20,39 +20,45 @@ pub fn write_output(data: &Value, format: OutputFormat) -> Result<()> {
 }
 
 fn format_table(data: &Value) -> String {
-    let rows = if let Some(rows) = data.get("rows").and_then(Value::as_array) {
-        rows.clone()
-    } else if let Some(rows) = data.as_array() {
-        rows.clone()
-    } else {
-        vec![data.clone()]
-    };
-    if rows.is_empty() {
-        return String::new();
-    }
-    let objects: Vec<serde_json::Map<String, Value>> = rows
-        .into_iter()
-        .map(|row| {
-            row.as_object()
-                .cloned()
-                .unwrap_or_else(|| serde_json::Map::from_iter([("value".to_string(), row)]))
-        })
-        .collect();
-    let mut columns: Vec<String> = Vec::new();
+    let rows = data
+        .get("rows")
+        .and_then(Value::as_array)
+        .or_else(|| data.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(data));
+    let mut columns = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for row in &objects {
-        for key in row.keys() {
-            if seen.insert(key.clone()) {
-                columns.push(key.clone());
-            }
+    // 空结果只能从字段定义恢复表头。非空结果保持各驱动原有的首见顺序。
+    if rows.is_empty() {
+        columns.extend(
+            data.get("fields")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        );
+        if columns.is_empty() {
+            return String::new();
+        }
+    }
+    for row in rows {
+        if let Some(object) = row.as_object() {
+            columns.extend(
+                object
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|key| seen.insert(*key)),
+            );
+        } else if seen.insert("value") {
+            columns.push("value");
         }
     }
     let widths: Vec<usize> = columns
         .iter()
         .map(|column| {
-            let cell_width = objects
+            let cell_width = rows
                 .iter()
-                .map(|row| stringify_cell(row.get(column)).width())
+                .map(|row| cell(row, column).width())
                 .max()
                 .unwrap_or(0);
             column.width().max(cell_width)
@@ -69,28 +75,35 @@ fn format_table(data: &Value) -> String {
         .map(|w| "-".repeat(*w))
         .collect::<Vec<_>>()
         .join("  ");
-    let body = objects
+    let body = rows
         .iter()
         .map(|row| {
             columns
                 .iter()
                 .enumerate()
-                .map(|(i, c)| pad(&stringify_cell(row.get(c)), widths[i]))
+                .map(|(i, c)| pad(&cell(row, c), widths[i]))
                 .collect::<Vec<_>>()
                 .join("  ")
         })
         .collect::<Vec<_>>()
         .join("\n");
-    [header, divider, body].join("\n")
+    if rows.is_empty() {
+        [header, divider].join("\n")
+    } else {
+        [header, divider, body].join("\n")
+    }
 }
 
-fn stringify_cell(value: Option<&Value>) -> String {
+fn cell<'a>(row: &'a Value, column: &str) -> std::borrow::Cow<'a, str> {
+    let value = if row.is_object() {
+        row.get(column)
+    } else {
+        (column == "value").then_some(row)
+    };
     match value {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(value)) => value.clone(),
-        Some(Value::Bool(value)) => value.to_string(),
-        Some(Value::Number(value)) => value.to_string(),
-        Some(value) => value.to_string(),
+        None | Some(Value::Null) => "".into(),
+        Some(Value::String(value)) => value.as_str().into(),
+        Some(value) => value.to_string().into(),
     }
 }
 
@@ -101,4 +114,23 @@ fn pad(value: &str, width: usize) -> String {
         return value.to_string();
     }
     format!("{value}{}", " ".repeat(width - used))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tables_keep_empty_headers_order_and_mixed_rows() {
+        assert_eq!(
+            format_table(&json!({"rows":[], "fields":["列","x"]})),
+            "列  x\n--  -"
+        );
+        assert_eq!(format_table(&json!({"rows":[]})), "");
+        assert_eq!(
+            format_table(&json!([1,{"a":"中","value":false},null])),
+            "value  a \n-----  --\n1        \nfalse  中\n         "
+        );
+    }
 }
