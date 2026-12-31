@@ -16,6 +16,8 @@
     "dev": "cargo run --bin agent-database-cli --",
     "dev:rust": "cargo run --bin agent-database-cli --",
     "test": "cargo test",
+    "test:e2e": "node scripts/e2e.mjs local",
+    "test:e2e:live": "node scripts/e2e.mjs live",
     "check": "cargo check --bin agent-database-cli"
   },
   "files": [

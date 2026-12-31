@@ -135,6 +135,26 @@ agent-database-cli daemon status                                    # 查看连�
 
 ---
 
+## 开发时运行 E2E
+
+在源码仓库根目录使用 Node.js 20+ 和 Rust 工具链。两个入口都会用 `cargo build --frozen --release` 构建当前源码，运行真实 CLI。首次使用前请备好 `Cargo.lock` 对应的依赖缓存（需要联网准备时可单独执行 `cargo fetch --locked`）。支持 macOS 和 Linux。Windows 原生版根据系统用户目录定位 daemon，无法仅靠 `HOME` 隔离，请在 WSL 内使用 Linux 版 Node 和 Cargo。
+
+```bash
+npm run test:e2e
+```
+
+每次改完可直接运行。无需 Docker 或数据库服务，只使用 Unix socket 和 `127.0.0.1` 随机端口上的 Redis 协议模拟端。测试忽略外部数据库配置，检查空配置、坏 JSON、连接列表、未知连接、只读和黑名单拦截、PING、中文和空值、服务端报错后继续查询，以及连接状态和重置。
+
+```bash
+npm run test:e2e:live -- "<连接名>"
+```
+
+仅在明确需要访问已有 MySQL 时运行，把占位符换成配置里的连接名。优先读取 `AGENT_DATABASE_CLI_CONFIG`，默认读取 `~/.agent-database-cli/config.json`。测试把指定连接和所需凭据复制到临时目录，在副本中强制只读，保留黑名单和 `maxRows`（需允许至少 1000 行）。建议使用只读账号。
+
+live 只提交由常量构造的 `SELECT`，不访问业务表，不写库。检查重名列与已有后缀冲突、中文、NULL、零行 JSON 和表格表头。并发启动 4 个 CLI，分别返回 255、256、257 和 1000 行，逐行核对顺序和字段值，覆盖 256 行分批边界。
+
+两种模式每次都在 `/tmp` 下创建短路径的独立 `HOME`，避免 macOS 的 Unix socket 路径过长。测试检查 daemon 启动、重复启动和状态，结束时即使用例失败也会尝试停止自己的 daemon，并清理本次临时目录。不会停用已有 daemon 或改写原配置。
+
 ## 更新与卸载
 
 ```bash
