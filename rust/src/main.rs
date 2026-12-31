@@ -1,4 +1,5 @@
 mod adapters;
+mod batches;
 mod config;
 mod daemon;
 mod editor;
@@ -193,7 +194,7 @@ async fn run() -> Result<()> {
         }
         Commands::Test { db } => runtime::run_test(&db).await?,
         Commands::Execute { db, command } => {
-            serde_json::to_value(runtime::run_execute(&db, &command).await?)?
+            return runtime::run_execute(&db, &command, format).await;
         }
         Commands::Metadata {
             db,
@@ -208,7 +209,7 @@ async fn run() -> Result<()> {
                 pattern,
                 limit,
             };
-            serde_json::to_value(runtime::run_metadata(&db, request).await?)?
+            runtime::run_metadata(&db, request).await?
         }
         Commands::Reset { db } => runtime::run_reset(&db).await?,
         Commands::Daemon { command } => match command {
@@ -523,6 +524,7 @@ fn resolve_skill_source() -> Result<PathBuf> {
         candidates.push(PathBuf::from(package_dir).join("skills/agent-database-cli"));
     }
     if let Ok(exe) = env::current_exe() {
+        let exe = exe.canonicalize().unwrap_or(exe);
         for ancestor in exe.ancestors().take(6) {
             candidates.push(ancestor.join("skills/agent-database-cli"));
         }
@@ -604,4 +606,202 @@ fn home_dir() -> Result<PathBuf> {
         .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .ok_or_else(|| anyhow!("无法定位用户主目录"))
+}
+
+#[cfg(test)]
+mod regression_invariants {
+    use super::*;
+    use crate::types::{DaemonRequest, DaemonResponse, QueryResult};
+    use serde_json::{json, Value};
+
+    fn permutations<T>(items: &mut [T], visit: &mut impl FnMut(&[T])) {
+        fn walk<T>(items: &mut [T], start: usize, visit: &mut impl FnMut(&[T])) {
+            if start == items.len() {
+                visit(items);
+                return;
+            }
+            for i in start..items.len() {
+                items.swap(start, i);
+                walk(items, start + 1, visit);
+                items.swap(start, i);
+            }
+        }
+        walk(items, 0, visit);
+    }
+
+    #[test]
+    fn meta_permutations_bind_values_and_reject_cross_level_duplicates() {
+        // 选项和值为一个单元。db、pattern 的值本身也是合法子命令。
+        for mask in 0..16 {
+            let mut units = vec![vec!["meta".to_owned()]];
+            for (i, (key, value)) in [
+                ("--db", "list"),
+                ("--type", "keys"),
+                ("--pattern", "exec"),
+                ("--format", "table"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                units.push(if mask & (1 << i) == 0 {
+                    vec![key.to_owned(), value.to_owned()]
+                } else {
+                    vec![format!("{key}={value}")]
+                });
+            }
+            permutations(&mut units, &mut |order| {
+                let mut args = vec!["cli".to_owned()];
+                args.extend(order.iter().flatten().cloned());
+                let cli = parse_cli(&args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+                let Commands::Metadata {
+                    db,
+                    metadata_type,
+                    pattern,
+                    ..
+                } = cli.command
+                else {
+                    panic!("{args:?}");
+                };
+                assert_eq!(
+                    (
+                        db.as_str(),
+                        metadata_type.as_str(),
+                        pattern.as_deref(),
+                        cli.format.as_str()
+                    ),
+                    ("list", "keys", Some("exec"), "table"),
+                    "{args:?}"
+                );
+                args.push("--format=json".into());
+                assert!(
+                    matches!(parse_cli(&args), Err(e) if e.kind() == clap::error::ErrorKind::ArgumentConflict),
+                    "{args:?}"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn daemon_wire_preserves_payloads_and_legacy_omissions() {
+        // 独立给出协议字段名，避免只做同一类型的自往返而漏掉字段改名。
+        for text in ["", "stop", "\r\n中\0", "\"}\\\n{\"ok\":false}"] {
+            for action in ["test", "execute", "metadata", "reset", "status", "stop"] {
+                let mut wire = json!({"action":action, "db":null, "command":null, "metadata":null, "configPath":text});
+                if !matches!(action, "status" | "stop") {
+                    wire["db"] = json!(text);
+                }
+                if action == "execute" {
+                    wire["command"] = json!(text);
+                }
+                for limit in [None, Some(0), Some(u64::MAX)] {
+                    if action == "metadata" {
+                        wire["metadata"] = json!({"type":"keys", "table":null, "pattern":text});
+                        if let Some(n) = limit {
+                            wire["metadata"]["limit"] = json!(n);
+                        }
+                    }
+                    let request: DaemonRequest = serde_json::from_value(wire.clone()).unwrap();
+                    let bytes = serde_json::to_vec(&request).unwrap();
+                    assert!(!bytes.contains(&b'\n'));
+                    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), wire);
+                    if action != "metadata" {
+                        break;
+                    }
+                }
+            }
+            let failure = json!({"ok":false, "error":text});
+            let response: DaemonResponse = serde_json::from_value(failure.clone()).unwrap();
+            assert!(!response.ok && response.data.is_none());
+            assert_eq!(response.error.as_deref(), Some(text));
+            assert_eq!(serde_json::to_value(response).unwrap(), failure);
+            for truncated in [false, true] {
+                let mut data = json!({"rows":[{"value":text}], "rowCount":1});
+                if truncated {
+                    data["truncated"] = json!(true);
+                }
+                let success = json!({"ok":true, "data":data});
+                let response: DaemonResponse = serde_json::from_value(success.clone()).unwrap();
+                assert!(response.ok && response.error.is_none());
+                let result: QueryResult =
+                    serde_json::from_value(response.data.clone().unwrap()).unwrap();
+                assert_eq!(result.truncated, truncated);
+                assert_eq!(serde_json::to_value(result).unwrap(), data);
+                assert_eq!(serde_json::to_value(response).unwrap(), success);
+            }
+        }
+    }
+
+    #[test]
+    fn sql_blacklist_and_readonly_distinguish_data_from_statements() {
+        for keyword in ["CREATE", "delete", "UpDaTe", "drop"] {
+            // 两条策略分别启用，避免其中一条误放时被另一条的拒绝掩盖。
+            for blacklist_only in [false, true] {
+                let mut raw = json!({"type":"postgres", "url":"postgres://db.test/db"});
+                if blacklist_only {
+                    raw["readonly"] = json!(false);
+                    raw["blacklist"] = json!([keyword.to_lowercase()]);
+                }
+                let config = serde_json::from_value(raw).unwrap();
+                for sql in [
+                    format!("SELECT F{keyword}TIME FROM t"),
+                    format!("SELECT '{keyword}'"),
+                    format!("SELECT $tag${keyword}$tag$"),
+                    format!("SELECT 1 /* {keyword} */"),
+                ] {
+                    security::assert_command_allowed(&config, &sql)
+                        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+                    let next = format!("{sql}\n; {keyword} t");
+                    assert!(
+                        security::assert_command_allowed(&config, &next).is_err(),
+                        "{next}"
+                    );
+                }
+            }
+        }
+    }
+
+    // 只调用本地策略函数。换行是行注释的结束边界，不能在去注释前折叠。
+    #[test]
+    #[ignore = "已知缺口：normalize_command 折叠了行注释后的换行"]
+    fn sql_line_comment_ends_before_next_statement() {
+        let mut missed = Vec::new();
+        for newline in ["\n", "\r\n"] {
+            for blacklist_only in [false, true] {
+                let config = serde_json::from_value(json!({
+                    "type":"postgres", "url":"postgres://db.test/db", "readonly":!blacklist_only,
+                    "blacklist": if blacklist_only { vec!["update"] } else { vec![] }
+                }))
+                .unwrap();
+                let sql = format!("SELECT 1; -- note{newline}UPDATE fixture SET n = 1");
+                if security::assert_command_allowed(&config, &sql).is_ok() {
+                    missed.push((newline, blacklist_only));
+                }
+            }
+        }
+        assert!(missed.is_empty(), "漏判的换行和仅黑名单模式：{missed:?}");
+    }
+
+    #[test]
+    fn release_entry_and_platform_versions_match_native() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let pkg: Value = serde_json::from_str(include_str!("../../package.json")).unwrap();
+        let lock: Value = serde_json::from_str(include_str!("../../package-lock.json")).unwrap();
+        let entry = pkg["bin"]["agent-database-cli"].as_str().unwrap();
+        assert!(root.join(entry).is_file(), "{entry}");
+        assert_eq!(pkg["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(lock["version"], pkg["version"]);
+        for key in ["bin", "version", "optionalDependencies"] {
+            assert_eq!(lock["packages"][""][key], pkg[key], "{key}");
+        }
+        for platform in [
+            "darwin-arm64",
+            "darwin-x64",
+            "linux-arm64",
+            "linux-x64",
+            "win32-x64",
+        ] {
+            let name = format!("@agent-database-cli/{platform}");
+            assert_eq!(pkg["optionalDependencies"][&name], pkg["version"], "{name}");
+        }
+    }
 }

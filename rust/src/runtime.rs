@@ -1,6 +1,6 @@
 use crate::config::{list_supported_databases, load_config_if_exists, resolve_config_path};
-use crate::daemon::{client::send_daemon_request, control::start_daemon};
-use crate::types::{AppConfig, DaemonAction, DaemonRequest, MetadataRequest, QueryResult};
+use crate::daemon::{client::send_with_batches, control::start_daemon};
+use crate::types::{AppConfig, DaemonAction, DaemonRequest, MetadataRequest, OutputFormat};
 use anyhow::Result;
 use serde_json::{json, Value};
 
@@ -71,14 +71,25 @@ pub async fn run_test(db: &str) -> Result<Value> {
     run_via_daemon(DaemonAction::Test, Some(db), None, None).await
 }
 
-pub async fn run_execute(db: &str, command: &str) -> Result<QueryResult> {
-    let data = run_via_daemon(DaemonAction::Execute, Some(db), Some(command), None).await?;
-    Ok(serde_json::from_value(data)?)
+pub async fn run_execute(db: &str, command: &str, format: OutputFormat) -> Result<()> {
+    let mut pending = None;
+    let data = request(
+        DaemonAction::Execute,
+        Some(db),
+        Some(command),
+        None,
+        format == OutputFormat::Json,
+        &mut pending,
+    )
+    .await?;
+    match pending {
+        Some(batch) => batch.publish(data, std::io::stdout().lock()),
+        None => crate::output::write_output(&data, format),
+    }
 }
 
-pub async fn run_metadata(db: &str, request: MetadataRequest) -> Result<QueryResult> {
-    let data = run_via_daemon(DaemonAction::Metadata, Some(db), None, Some(request)).await?;
-    Ok(serde_json::from_value(data)?)
+pub async fn run_metadata(db: &str, request: MetadataRequest) -> Result<Value> {
+    run_via_daemon(DaemonAction::Metadata, Some(db), None, Some(request)).await
 }
 
 pub async fn run_reset(db: &str) -> Result<Value> {
@@ -91,15 +102,30 @@ async fn run_via_daemon(
     command: Option<&str>,
     metadata: Option<MetadataRequest>,
 ) -> Result<Value> {
+    request(action, db, command, metadata, false, &mut None).await
+}
+
+async fn request(
+    action: DaemonAction,
+    db: Option<&str>,
+    command: Option<&str>,
+    metadata: Option<MetadataRequest>,
+    batch_rows: bool,
+    pending: &mut Option<crate::batches::Pending>,
+) -> Result<Value> {
     let config_path = resolve_config_path()?.display().to_string();
     start_daemon().await?;
-    let response = send_daemon_request(&DaemonRequest {
-        action,
-        db: db.map(ToString::to_string),
-        command: command.map(ToString::to_string),
-        metadata,
-        config_path: Some(config_path),
-    })
+    let response = send_with_batches(
+        &DaemonRequest {
+            action,
+            db: db.map(ToString::to_string),
+            command: command.map(ToString::to_string),
+            metadata,
+            config_path: Some(config_path),
+            batch_rows,
+        },
+        pending,
+    )
     .await?;
     if !response.ok {
         anyhow::bail!(response

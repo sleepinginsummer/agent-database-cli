@@ -219,6 +219,9 @@ pub struct DaemonRequest {
     pub command: Option<String>,
     pub metadata: Option<MetadataRequest>,
     pub config_path: Option<String>,
+    /// 仅 JSON exec 客户端声明可以接收行批次。老客户端仍收到单个对象。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub batch_rows: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

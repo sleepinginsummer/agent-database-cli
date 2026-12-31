@@ -25,8 +25,12 @@ pub async fn start_daemon() -> Result<Value> {
     }
     command.spawn()?;
 
-    for _ in 0..30 {
-        sleep(Duration::from_millis(100)).await;
+    // 保持约 3 秒启动预算，正常启动不必固定等满 100ms。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    let mut delay_ms = 5;
+    while tokio::time::Instant::now() < deadline {
+        sleep(Duration::from_millis(delay_ms)).await;
+        delay_ms = (delay_ms * 2).min(100);
         if client::is_daemon_running().await {
             return Ok(json!({ "started": true, "socket": socket_display()? }));
         }
@@ -41,6 +45,7 @@ pub async fn stop_daemon() -> Result<Value> {
         command: None,
         metadata: None,
         config_path: None,
+        batch_rows: false,
     })
     .await?;
     if !response.ok {
@@ -58,6 +63,7 @@ pub async fn daemon_status() -> Result<Value> {
         command: None,
         metadata: None,
         config_path: None,
+        batch_rows: false,
     })
     .await
     {

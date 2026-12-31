@@ -4,7 +4,7 @@ use crate::types::{MetadataRequest, MetadataType, QueryResult};
 use anyhow::Result;
 use async_trait::async_trait;
 use mysql_async::{prelude::Queryable, Conn, Opts, Pool, Row, Value as MyValue};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::time::Duration;
 use tokio::time::{timeout, timeout_at, Instant};
 use url::Url;
@@ -56,6 +56,16 @@ pub async fn query_with_pool_limited(
     deadline: Instant,
     max_rows: u64,
 ) -> Result<QueryResult> {
+    query_to(pool, command, deadline, max_rows, None).await
+}
+
+pub(crate) async fn query_to(
+    pool: &Pool,
+    command: &str,
+    deadline: Instant,
+    max_rows: u64,
+    sink: Option<crate::batches::Sink<'_>>,
+) -> Result<QueryResult> {
     let conn = timeout_at(deadline, pool.get_conn())
         .await
         .map_err(|_| timeout_error())??;
@@ -65,9 +75,9 @@ pub async fn query_with_pool_limited(
     } else {
         max_rows as usize
     };
-    let (rows, truncated) = match timeout_at(
+    let result = match timeout_at(
         deadline,
-        read_rows(conn.0.as_mut().expect("查询连接存在"), command, cap),
+        read_rows(conn.0.as_mut().expect("查询连接存在"), command, cap, sink),
     )
     .await
     {
@@ -77,42 +87,57 @@ pub async fn query_with_pool_limited(
             return Err(timeout_error());
         }
     };
-    // 结果已读完或在上限处主动停止，此时归还连接不会等待服务端慢查询。
-    drop(conn.0.take());
-    let fields = rows
-        .first()
-        .map(|row| {
-            row.columns_ref()
-                .iter()
-                .map(|c| c.name_str().to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    let values = rows.into_iter().map(row_to_json).collect::<Vec<_>>();
-    Ok(QueryResult {
-        truncated,
-        row_count: Some(values.len() as u64),
-        rows: values,
-        fields: Some(fields),
-    })
+    // 截断时可能还有未读数据，交由 QueryConnection 关闭，避免归还一个脏连接。
+    if !result.truncated {
+        drop(conn.0.take());
+    }
+    Ok(result)
 }
 
-/// 流式读取结果并在上限处主动停止，避免 `select * from 大表` 一次性读进内存。
-async fn read_rows(conn: &mut Conn, command: &str, cap: usize) -> Result<(Vec<Row>, bool)> {
+async fn read_rows(
+    conn: &mut Conn,
+    command: &str,
+    cap: usize,
+    mut sink: Option<crate::batches::Sink<'_>>,
+) -> Result<QueryResult> {
     use futures::StreamExt;
     let mut result = conn.query_iter(command).await?;
-    let mut rows = Vec::new();
+    // 必须在读第一行前获取列定义，零行结果同样有列。
+    let fields = unique_fields(
+        result
+            .columns_ref()
+            .iter()
+            .map(|c| c.name_str().into_owned())
+            .collect(),
+    );
+    let key_bytes = fields.iter().map(String::len).sum::<usize>();
+    let mut rows = crate::batches::Rows::default();
     let mut truncated = false;
     if let Some(mut stream) = result.stream::<Row>().await? {
         while let Some(row) = stream.next().await {
-            rows.push(row?);
-            if rows.len() >= cap {
-                truncated = stream.next().await.is_some();
+            let values = row?.unwrap();
+            anyhow::ensure!(values.len() == fields.len(), "MySQL 列数和字段定义不一致");
+            let bytes = key_bytes
+                + values
+                    .iter()
+                    .map(|v| match v {
+                        MyValue::Bytes(bytes) => bytes.len(),
+                        _ => 16,
+                    })
+                    .sum::<usize>();
+            let object = fields
+                .iter()
+                .cloned()
+                .zip(values.into_iter().map(mysql_value_to_json))
+                .collect();
+            rows.push(Value::Object(object), bytes, &mut sink).await?;
+            if rows.count >= cap {
+                truncated = stream.next().await.transpose()?.is_some();
                 break;
             }
         }
     }
-    Ok((rows, truncated))
+    Ok(rows.finish(fields, truncated))
 }
 
 pub fn metadata_command(request: MetadataRequest) -> Result<String> {
@@ -206,23 +231,40 @@ fn build_opts(value: &str) -> Result<Opts> {
     Ok(Opts::from_url(url.as_str())?)
 }
 
-fn row_to_json(row: Row) -> Value {
-    let columns = row.columns_ref().to_vec();
-    let values = row.unwrap();
-    let mut object = Map::new();
-    for (index, column) in columns.iter().enumerate() {
-        object.insert(
-            column.name_str().to_string(),
-            mysql_value_to_json(values.get(index).cloned().unwrap_or(MyValue::NULL)),
-        );
+// 优先保留每个原始名称的位置，重复项跳过已经存在的后缀名。
+fn unique_fields(names: Vec<String>) -> Vec<String> {
+    use std::collections::{HashMap, HashSet};
+    let reserved: HashSet<&str> = names.iter().map(String::as_str).collect();
+    if reserved.len() == names.len() {
+        return names;
     }
-    Value::Object(object)
+    let mut next = HashMap::new();
+    names
+        .iter()
+        .map(|name| {
+            let index = next.entry(name).or_insert(1_usize);
+            loop {
+                let candidate = *index;
+                *index += 1;
+                if candidate == 1 {
+                    return name.clone();
+                }
+                let alias = format!("{name}_{candidate}");
+                if !reserved.contains(alias.as_str()) {
+                    return alias;
+                }
+            }
+        })
+        .collect()
 }
 
 fn mysql_value_to_json(value: MyValue) -> Value {
     match value {
         MyValue::NULL => Value::Null,
-        MyValue::Bytes(bytes) => Value::String(String::from_utf8_lossy(&bytes).to_string()),
+        MyValue::Bytes(bytes) => Value::String(
+            String::from_utf8(bytes)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
+        ),
         MyValue::Int(value) => Value::Number(value.into()),
         MyValue::UInt(value) => Value::Number(value.into()),
         MyValue::Float(value) => serde_json::Number::from_f64(value as f64)
@@ -325,6 +367,33 @@ mod tests {
         assert!(opts.ssl_opts().is_some(), "TLS 参数不能被过滤掉");
     }
 
+    #[test]
+    fn aliases_keep_positions_even_when_suffixes_are_reserved() {
+        for n in 0..=5 {
+            let alphabet = ["", "列", "列_2", "列_3", "a"];
+            for mut number in 0..alphabet.len().pow(n) {
+                let original: Vec<_> = (0..n)
+                    .map(|_| {
+                        let s = alphabet[number % alphabet.len()].to_owned();
+                        number /= alphabet.len();
+                        s
+                    })
+                    .collect();
+                let fields = unique_fields(original.clone());
+                assert_eq!(fields.len(), original.len());
+                for (i, name) in original.iter().enumerate() {
+                    assert!(!fields[..i].contains(&fields[i]));
+                    if !original[..i].contains(name) {
+                        assert_eq!(name, &fields[i]);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            unique_fields(vec!["x".into(), "x".into(), "x_2".into()]),
+            ["x", "x_3", "x_2"]
+        );
+    }
     async fn integration_pool(max: usize) -> Pool {
         let url = std::env::var("AGENT_DB_TEST_MYSQL_URL").expect("须配置隔离测试 MySQL URL");
         let mut url = Url::parse(&url).unwrap();

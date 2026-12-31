@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -36,7 +37,13 @@ const candidateExecutablePaths = [
 
 const repoFallback = join(currentDir, "..", "target", "release", executableName);
 const devFallback = join(currentDir, "..", "target", "debug", executableName);
-const packagedExecutablePath = candidateExecutablePaths.find((candidate) => existsSync(candidate));
+// 开发目录可能保留上次安装的平台子包，不能让旧程序抢先于当前构建运行。
+const require = createRequire(import.meta.url);
+const version = require("../package.json").version;
+const packagedExecutablePath = candidateExecutablePaths.find(candidate => {
+  const manifest = join(dirname(candidate), "..", "package.json");
+  return existsSync(candidate) && existsSync(manifest) && require(manifest).version === version;
+});
 const finalExecutablePath = packagedExecutablePath
   ?? (existsSync(repoFallback)
     ? repoFallback

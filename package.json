@@ -5,9 +5,10 @@
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "bin": {
-    "agent-database-cli": "bin/agent-database-cli.js"
+    "agent-database-cli": "bin/launch"
   },
   "scripts": {
+    "postinstall": "node scripts/optimize-bin.js",
     "sync-version": "node scripts/sync-version.mjs",
     "version": "node scripts/sync-version.mjs",
     "build": "cargo build --release --bin agent-database-cli",
@@ -19,6 +20,7 @@
   },
   "files": [
     "bin",
+    "scripts/optimize-bin.js",
     "README.md",
     "README_EN.md",
     "AI_INSTALL.md",

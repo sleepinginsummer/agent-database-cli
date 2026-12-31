@@ -11,13 +11,13 @@ pub mod postgres;
 pub mod redis_driver;
 
 /// 请求本身拥有参数，便于在串行适配器和共享连接池之间复用分发逻辑。
-pub enum Operation {
+pub enum Operation<'a> {
     Test,
-    Execute(String),
+    Execute(String, Option<crate::batches::Sink<'a>>),
     Metadata(MetadataRequest),
 }
 
-impl Operation {
+impl Operation<'_> {
     pub async fn run(self, adapter: &mut dyn DatabaseAdapter) -> Result<QueryResult> {
         match self {
             Self::Test => {
@@ -29,7 +29,7 @@ impl Operation {
                     row_count: None,
                 })
             }
-            Self::Execute(command) => adapter.execute(&command).await,
+            Self::Execute(command, _) => adapter.execute(&command).await,
             Self::Metadata(request) => adapter.metadata(request).await,
         }
     }
@@ -42,7 +42,9 @@ impl Operation {
     ) -> Result<QueryResult> {
         let command = match self {
             Self::Test => "SELECT 1".to_string(),
-            Self::Execute(command) => command,
+            Self::Execute(command, sink) => {
+                return mysql::query_to(pool, &command, deadline, max_rows, sink).await;
+            }
             Self::Metadata(request) => mysql::metadata_command(request)?,
         };
         mysql::query_with_pool_limited(pool, &command, deadline, max_rows).await

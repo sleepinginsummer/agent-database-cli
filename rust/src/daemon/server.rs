@@ -70,27 +70,17 @@ const MAX_REQUEST_LINE_BYTES: usize = 1024 * 1024;
 /// 半开连接最多占用活动位多久。
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// 按行读取并限制单行长度；返回值与 `read_line` 一致（读到的字节数语义）。
+/// 先按字节限制长度，整行解码，避免字符跨网络分片时被替换。
 async fn read_limited_line<R>(reader: &mut R, line: &mut String) -> Result<()>
 where
     R: tokio::io::AsyncBufRead + Unpin,
 {
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            return Ok(());
-        }
-        let newline = available.iter().position(|byte| *byte == b'\n');
-        let take = newline.map(|index| index + 1).unwrap_or(available.len());
-        if line.len() + take > MAX_REQUEST_LINE_BYTES {
-            anyhow::bail!("daemon 请求超过上限 {MAX_REQUEST_LINE_BYTES} 字节");
-        }
-        line.push_str(&String::from_utf8_lossy(&available[..take]));
-        reader.consume(take);
-        if newline.is_some() {
-            return Ok(());
-        }
+    use tokio::io::AsyncReadExt;
+    let mut limited = reader.take(MAX_REQUEST_LINE_BYTES as u64 + 1);
+    if limited.read_line(line).await? > MAX_REQUEST_LINE_BYTES {
+        anyhow::bail!("daemon 请求超过上限 {MAX_REQUEST_LINE_BYTES} 字节");
     }
+    Ok(())
 }
 
 /// 停止流程：置位 shutting_down → 等在途请求收尾（有上限）→ 关连接 → 删 socket/pid。
@@ -231,7 +221,7 @@ async fn handle_duplex_stream<S>(
     _active: ActiveRequest,
 ) -> Result<()>
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
 {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -247,8 +237,8 @@ where
             REQUEST_READ_TIMEOUT.as_secs()
         )
     })??;
-    let response = build_response(line.trim(), manager, _active.0.clone()).await;
     let mut stream = reader.into_inner();
+    let response = build_response(line.trim(), manager, _active.0.clone(), &mut stream).await;
     stream
         .write_all(serde_json::to_string(&response)?.as_bytes())
         .await?;
@@ -261,6 +251,7 @@ async fn build_response(
     payload: &str,
     manager: Arc<Mutex<DaemonConfigManager>>,
     activity: Arc<StdMutex<DaemonActivity>>,
+    sink: crate::batches::Sink<'_>,
 ) -> DaemonResponse {
     let request = match serde_json::from_str::<DaemonRequest>(payload) {
         Ok(request) => request,
@@ -274,7 +265,7 @@ async fn build_response(
     };
 
     // 单个请求内部的业务错误必须通过协议写回，避免客户端误报 daemon 无响应。
-    match AssertUnwindSafe(handle_request(request, manager, activity))
+    match AssertUnwindSafe(handle_request(request, manager, activity, sink))
         .catch_unwind()
         .await
     {
@@ -300,6 +291,7 @@ async fn handle_request(
     request: DaemonRequest,
     manager: Arc<Mutex<DaemonConfigManager>>,
     activity: Arc<StdMutex<DaemonActivity>>,
+    sink: crate::batches::Sink<'_>,
 ) -> Result<Value> {
     match request.action {
         DaemonAction::Status => {
@@ -335,7 +327,10 @@ async fn handle_request(
                     let command = request
                         .command
                         .ok_or_else(|| anyhow::anyhow!("execute 请求必须提供 command"))?;
-                    Ok(serde_json::to_value(current.execute(&db, &command).await?)?)
+                    let writer = request.batch_rows.then_some(sink);
+                    Ok(serde_json::to_value(
+                        current.execute(&db, &command, writer).await?,
+                    )?)
                 }
                 DaemonAction::Metadata => {
                     let metadata = request
@@ -409,6 +404,16 @@ mod tests {
     use super::*;
     use tokio::time::timeout;
 
+    #[tokio::test]
+    async fn utf8_request_is_independent_of_socket_fragmentation() {
+        let sql = "{\"command\":\"SELECT '中文🌱'\"}\n";
+        for size in 1..=sql.len() {
+            let mut reader = BufReader::with_capacity(size, sql.as_bytes());
+            let mut line = String::new();
+            read_limited_line(&mut reader, &mut line).await.unwrap();
+            assert_eq!(line, sql);
+        }
+    }
     #[tokio::test]
     async fn response_write_keeps_request_active_and_shutdown_excludes_new_requests() {
         // 只有一个字节的缓冲区让响应稳定阻塞在写入阶段，而不是依赖慢数据库。

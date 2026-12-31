@@ -8,9 +8,16 @@ use tokio::net::windows::named_pipe::ClientOptions;
 use tokio::net::UnixStream;
 
 pub async fn send_daemon_request(request: &DaemonRequest) -> Result<DaemonResponse> {
+    send_with_batches(request, &mut None).await
+}
+
+pub async fn send_with_batches(
+    request: &DaemonRequest,
+    pending: &mut Option<crate::batches::Pending>,
+) -> Result<DaemonResponse> {
     // 客户端也要有兜底超时：daemon 卡死时不能把 CLI 永久挂住。
     let budget = crate::adapters::deadline::query_timeout() + std::time::Duration::from_secs(30);
-    tokio::time::timeout(budget, send_daemon_request_once(request))
+    tokio::time::timeout(budget, send_daemon_request_once(request, pending))
         .await
         .map_err(|_| {
             anyhow::anyhow!(
@@ -20,30 +27,39 @@ pub async fn send_daemon_request(request: &DaemonRequest) -> Result<DaemonRespon
         })?
 }
 
-async fn send_daemon_request_once(request: &DaemonRequest) -> Result<DaemonResponse> {
-    let line = serde_json::to_string(request)?;
+async fn send_daemon_request_once(
+    request: &DaemonRequest,
+    pending: &mut Option<crate::batches::Pending>,
+) -> Result<DaemonResponse> {
+    let mut line = serde_json::to_vec(request)?;
+    line.push(b'\n');
     #[cfg(unix)]
-    {
-        let mut stream = UnixStream::connect(crate::daemon::paths::socket_path()?).await?;
-        stream.write_all(line.as_bytes()).await?;
-        stream.write_all(b"\n").await?;
-        let mut reader = BufReader::new(stream);
-        let mut buffer = String::new();
-        reader.read_line(&mut buffer).await?;
-        parse_daemon_response(&buffer)
-    }
+    let mut stream = UnixStream::connect(crate::daemon::paths::socket_path()?).await?;
     #[cfg(windows)]
-    {
-        let mut pipe = ClientOptions::new().open(crate::daemon::paths::socket_path_string()?)?;
-        pipe.write_all(line.as_bytes()).await?;
-        pipe.write_all(b"\n").await?;
-        let mut reader = BufReader::new(pipe);
-        let mut buffer = String::new();
-        reader.read_line(&mut buffer).await?;
-        parse_daemon_response(&buffer)
-    }
+    let mut stream = ClientOptions::new().open(crate::daemon::paths::socket_path_string()?)?;
+    stream.write_all(&line).await?;
+    read_response(BufReader::new(stream), request.batch_rows, pending).await
 }
 
+async fn read_response(
+    mut reader: impl tokio::io::AsyncBufRead + Unpin,
+    batches: bool,
+    pending: &mut Option<crate::batches::Pending>,
+) -> Result<DaemonResponse> {
+    let mut buffer = String::new();
+    loop {
+        buffer.clear();
+        reader.read_line(&mut buffer).await?;
+        if !batches || !buffer.starts_with('[') {
+            return parse_daemon_response(&buffer);
+        }
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&buffer)?;
+        anyhow::ensure!(!rows.is_empty(), "daemon 返回空批次");
+        pending
+            .get_or_insert_with(crate::batches::Pending::new)
+            .append(&rows)?;
+    }
+}
 fn parse_daemon_response(buffer: &str) -> Result<DaemonResponse> {
     let payload = buffer.trim();
     if payload.is_empty() {
@@ -59,8 +75,61 @@ pub async fn is_daemon_running() -> bool {
         command: None,
         metadata: None,
         config_path: None,
+        batch_rows: false,
     })
     .await
     .map(|response| response.ok)
     .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn framed_reply_requires_a_complete_successful_tail() {
+        let chunk = "[{\"x\":\"中文\"}]\n";
+        for end in ["", "{", "[]\n", "[null]\n"] {
+            let wire = format!("{chunk}{end}");
+            assert!(read_response(wire.as_bytes(), true, &mut None)
+                .await
+                .is_err());
+        }
+        assert!(read_response(chunk.as_bytes(), false, &mut None)
+            .await
+            .is_err());
+        let wire = format!("{chunk}{}\n", json!({"ok":false,"error":"超时"}));
+        let reply = read_response(wire.as_bytes(), true, &mut None)
+            .await
+            .unwrap();
+        assert!(!reply.ok);
+        let tail = json!({"ok":true,"data":{"rows":[{"x":2}],"fields":["x"],"rowCount":2}});
+        let wire = format!("{chunk}{tail}\n");
+        for size in 1..=wire.len() {
+            let mut pending = None;
+            let reply = read_response(
+                BufReader::with_capacity(size, wire.as_bytes()),
+                true,
+                &mut pending,
+            )
+            .await
+            .unwrap();
+            let mut bytes = Vec::new();
+            pending
+                .unwrap()
+                .publish(reply.data.unwrap(), &mut bytes)
+                .unwrap();
+            let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(data["rows"], json!([{"x":"中文"},{"x":2}]));
+        }
+        let mut pending = None;
+        assert!(
+            read_response(tail.to_string().as_bytes(), true, &mut pending)
+                .await
+                .unwrap()
+                .ok
+        );
+        assert!(pending.is_none());
+    }
 }

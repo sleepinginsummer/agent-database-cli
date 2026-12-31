@@ -88,12 +88,17 @@ impl ConnectionManager {
         Ok(json!({ "ok": true }))
     }
 
-    pub async fn execute(&self, name: &str, command: &str) -> Result<QueryResult> {
+    pub async fn execute(
+        &self,
+        name: &str,
+        command: &str,
+        sink: Option<crate::batches::Sink<'_>>,
+    ) -> Result<QueryResult> {
         let config = get_database_config(&self.config, name)?;
         assert_command_allowed(config, command)?;
         self.run(
             name,
-            Operation::Execute(command.to_string()),
+            Operation::Execute(command.to_string(), sink),
             query_timeout(),
         )
         .await
@@ -119,7 +124,7 @@ impl ConnectionManager {
     async fn run(
         &self,
         name: &str,
-        operation: Operation,
+        operation: Operation<'_>,
         duration: Duration,
     ) -> Result<QueryResult> {
         let deadline = Instant::now() + duration;
@@ -527,7 +532,8 @@ mod tests {
         let manager = Arc::new(ConnectionManager::new(config));
         manager.test("db").await.unwrap();
         let current = manager.clone();
-        let long = tokio::spawn(async move { current.execute("db", "SELECT SLEEP(2)").await });
+        let long =
+            tokio::spawn(async move { current.execute("db", "SELECT SLEEP(2)", None).await });
         timeout(Duration::from_secs(1), async {
             loop {
                 if manager.status().await["connections"][0]["busy"] == true {
@@ -546,7 +552,7 @@ mod tests {
         drop(lease);
         timeout(
             Duration::from_millis(500),
-            manager.execute("db", "SELECT 1"),
+            manager.execute("db", "SELECT 1", None),
         )
         .await
         .unwrap()

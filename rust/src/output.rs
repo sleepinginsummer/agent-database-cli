@@ -1,16 +1,19 @@
 use crate::types::OutputFormat;
 use anyhow::Result;
-use serde::Serialize;
 use serde_json::Value;
+use std::io::Write;
 use unicode_width::UnicodeWidthStr;
 
-pub fn write_output<T: Serialize>(data: &T, format: OutputFormat) -> Result<()> {
+pub fn write_output(data: &Value, format: OutputFormat) -> Result<()> {
     match format {
         OutputFormat::Json => {
-            println!("{}", serde_json::to_string_pretty(data)?);
+            let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+            serde_json::to_writer_pretty(&mut out, data)?;
+            writeln!(out)?;
+            out.flush()?;
         }
         OutputFormat::Table => {
-            println!("{}", format_table(&serde_json::to_value(data)?));
+            println!("{}", format_table(data));
         }
     }
     Ok(())
