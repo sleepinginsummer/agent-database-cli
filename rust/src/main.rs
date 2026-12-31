@@ -762,7 +762,6 @@ mod regression_invariants {
 
     // 只调用本地策略函数。换行是行注释的结束边界，不能在去注释前折叠。
     #[test]
-    #[ignore = "已知缺口：normalize_command 折叠了行注释后的换行"]
     fn sql_line_comment_ends_before_next_statement() {
         let mut missed = Vec::new();
         for newline in ["\n", "\r\n"] {
