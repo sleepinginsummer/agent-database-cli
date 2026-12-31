@@ -510,7 +510,7 @@ body:not(.booted) .name{animation:reveal .6s var(--ease) both}
     </div>
   </header>
 
-  <main class="shell">
+  <main class="shell" inert>
     <nav class="rail">
       <div class="rail-head"><span>数据库连接</span><b id="railCount"></b></div>
       <div class="rail-controls"><input class="inp" id="railSearch" type="search" placeholder="搜索连接、分组或标签" aria-label="搜索连接、分组或标签"><div class="seg rail-mode" data-seg="listMode" role="group" aria-label="连接展示方式"><button data-value="all" aria-pressed="true">全部</button><button data-value="group" aria-pressed="false">按分组</button><button data-value="tags" aria-pressed="false">按标签</button></div></div>

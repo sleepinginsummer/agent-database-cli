@@ -444,7 +444,7 @@
     const element = $("#commitState");
     const names = Object.keys(databases());
     element.className = dirty ? "commit-state dirty" : "commit-state";
-    const state = dirty
+    const state = !S.loaded ? (S.busy || "配置未载入，请重新载入") : dirty
       ? '<span class="dot-dirty"></span><b>未保存</b><span>·</span><span>' + names.length + ' 个连接</span>'
       : icon("circle-check", "i-s") + '<b>已同步</b><span>·</span><span>' + names.length + ' 个连接</span>';
     // 每次按键都重建一次 innerHTML 会打断过渡动画，内容没变就不动 DOM
@@ -453,7 +453,9 @@
       element.innerHTML = state;
     }
     const button = $("#saveBtn");
-    button.disabled = !dirty || S.busy;
+    $(".shell").inert = !S.loaded;
+    $(".rail-add").disabled = $('.top-tools [data-act="toggle-json"]').disabled = !S.loaded;
+    button.disabled = !S.loaded || !dirty || S.busy;
     button.classList.toggle("dirty", dirty);
     const label = S.busy ? icon("loader-circle", "i-s spin") + S.busy
       : icon("save", "i-s") + "<span>保存配置</span>";
@@ -462,7 +464,7 @@
       button.innerHTML = label;
     }
     if (dirty) button.classList.remove("done");
-    $("#discardBtn").disabled = !dirty || S.busy;
+    $("#discardBtn").disabled = !S.loaded || !dirty || S.busy;
     $('[data-act="reload"]').disabled = $('[data-act="quit"]').disabled = S.busy;
   }
 

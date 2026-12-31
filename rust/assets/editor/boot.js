@@ -50,11 +50,11 @@
   (async function boot() {
     // 入场动画只在首次进入播放，之后任何重绘都不再播放
     setTimeout(() => document.body.classList.add("booted"), 900);
+    const wide = window.matchMedia("(min-width:1241px)");
+    setJsonPanelOpen(wide.matches);
+    wide.addEventListener("change", event => { if (!closed) setJsonPanelOpen(event.matches); });
     try {
       await load();
-      const wide = window.matchMedia("(min-width:1241px)");
-      setJsonPanelOpen(wide.matches);
-      wide.addEventListener("change", event => { if (!closed) setJsonPanelOpen(event.matches); });
     } catch (error) {
       toast(error.message, "err");
     }

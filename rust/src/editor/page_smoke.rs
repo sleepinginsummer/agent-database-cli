@@ -34,6 +34,17 @@ const CHROME_CANDIDATES: &[&str] = &[
 
 const SELFTEST_PATH: &str = "/__selftest";
 
+// 在应用启动前挂起首次读取，稳定覆盖响应到达前的交互和失败重试。
+const DELAY_LOAD: &str = r##"<script>
+  const initialFetch = window.fetch;
+  let failInitialLoad;
+  window.fetch = (url, options) => {
+    if (url !== "/api/config") return initialFetch(url, options);
+    return new Promise(resolve => {
+      failInitialLoad = () => resolve(new Response(JSON.stringify({data: null, issues: ["配置损坏"]})));
+    });
+  };
+</script>"##;
 /// 注入到页面里的自检脚本：跑完把结果 POST 回代理，测试从代理侧取。
 const HARNESS: &str = r##"<script>
 (async function () {
@@ -48,8 +59,32 @@ const HARNESS: &str = r##"<script>
     return false;
   };
   try {
+    const reload = document.querySelector('[data-act="reload"]');
+    const checkLocked = () => {
+      document.querySelector('.top-tools [data-act="toggle-json"]').click();
+      if (!document.querySelector(".rail-add").disabled || !document.querySelector("#rawInput").readOnly) {
+        result.errors.push("首次载入完成前允许新建或编辑源码");
+      }
+      document.querySelector(".rail-add").click();
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "n", bubbles: true }));
+      if (document.querySelector("#nameInput") || !document.querySelector("#saveBtn").disabled ||
+          !document.querySelector(".shell").inert) result.errors.push("首次载入完成前允许编辑");
+    };
+    checkLocked();
+    failInitialLoad();
+    await until(() => !reload.disabled);
+    checkLocked();
+    window.fetch = async () => new Response("{}", { status: 503 });
+    reload.click();
+    await until(() => !reload.disabled);
+    checkLocked();
+    window.fetch = initialFetch;
+    const originalConfirm = window.confirm;
+    window.confirm = () => true;
+    reload.click();
     result.steps.rows = await until(() => document.querySelectorAll("#railList .row").length > 0);
     result.steps.rowCount = document.querySelectorAll("#railList .row").length;
+    if (result.steps.rowCount !== 2 || !document.querySelector("#saveBtn").disabled) result.errors.push("重试未恢复原配置");
 
     // 测试按钮必须发送当前草稿，等待中禁用，失败后恢复且不改动 JSON。
     const toggleJson = document.querySelector('.top-tools [data-act="toggle-json"]');
@@ -223,8 +258,6 @@ const HARNESS: &str = r##"<script>
     fill('[data-bind="group"]', "继续输入");
     completeSave(new Response("{}", { status: 200 }));
     ensure(await until(() => !save.disabled), "新改动不应被标记为已保存");
-    const originalConfirm = window.confirm;
-    window.confirm = () => true;
     document.querySelector("#discardBtn").click();
     ensure(document.querySelector('[data-bind="group"]').value === "已提交" && save.disabled, "撤销应恢复提交快照");
     const raw = document.querySelector("#rawInput");
@@ -237,8 +270,46 @@ const HARNESS: &str = r##"<script>
     ensure(raw.value === "{" && !document.querySelector("#jsonError").hidden, "失焦或收起不应覆盖错误草稿");
     document.querySelector("#discardBtn").click();
     ensure(writes === 1 && save.disabled && raw.readOnly, "重复提交、撤销和无效 JSON 不应请求磁盘");
-    window.confirm = originalConfirm;
     window.fetch = originalFetch;
+
+    // 错误对象不得先写入表单，也不能让撤销依赖的序列化失效。
+    for (const scope of ["one", "all"]) {
+      document.querySelector('[data-seg="scope"] [data-value="' + scope + '"]').click();
+      const prior = raw.value;
+      document.querySelector('[data-seg="view"] [data-value="source"]').click();
+      for (const bad of [{redisCluster:{nodes:"wrong"}}, {redisCluster:{nodes:[1]}}, {blacklist:{}}, {sshTunnel:[]}, {tags:"wrong"}]) {
+        const item = {type:"redis", url:"redis://localhost", ...bad};
+        const draft = JSON.stringify(scope === "one" ? {renamed:item} : {databases:{renamed:item}});
+        fill("#rawInput", draft);
+        ensure(!document.querySelector("#jsonError").hidden && raw.value === draft, "错误字段应保留在源码中");
+        ensure(document.querySelector("#nameInput").value === copyName, "错误草稿不应改名");
+      }
+      document.querySelector("#discardBtn").click();
+      ensure(raw.value === prior && save.disabled, "撤销应恢复合法配置");
+    }
+    const keepAlive = '[data-bind="keepAliveSeconds"]';
+    fill(keepAlive, "0");
+    save.click();
+    ensure(await until(() => document.querySelector(".head .strip") && !save.disabled), "未显示服务端校验错误");
+    fill(keepAlive, "180");
+    const input = document.querySelector(keepAlive);
+    input.focus();
+    save.click();
+    ensure(await until(() => save.classList.contains("done")), "修正后保存失败");
+    ensure(!document.querySelector(".head .strip, #nameInput.bad") && document.activeElement === input, "保存后错误残留或焦点丢失");
+
+    // 只清空当前测试目录的配置，并从真实编辑器接口重新读取。
+    const count = Object.keys(JSON.parse(raw.value).databases).length;
+    ensure(count > 0, "删除前应存在连接");
+    for (let i = 0; i < count; i++) document.querySelector("[data-act=remove]").click();
+    save.click();
+    ensure(await until(() => save.classList.contains("done")), "空配置保存失败");
+    reload.click();
+    ensure(await until(() => !reload.disabled && !document.querySelector("#nameInput")), "空配置重新载入失败");
+    const empty = await originalFetch("/api/config", { headers: { "x-agentdb-editor-token": new URLSearchParams(location.hash.slice(1)).get("t") } }).then(response => response.json());
+    ensure(!Object.keys(empty.data.databases).length, "磁盘仍有已删除的连接");
+    ensure(!document.querySelector("#nameInput") && !Object.keys(JSON.parse(raw.value).databases).length, "重新载入不应恢复已删除连接");
+    window.confirm = originalConfirm;
     result.steps.classification = true;
 
   } catch (error) {
@@ -380,7 +451,9 @@ async fn start_stack(
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let proxy_port = listener.local_addr()?.port();
-    let html = server::INDEX_HTML.replacen("</body>", &format!("{HARNESS}</body>"), 1);
+    let html = server::INDEX_HTML
+        .replacen("<body>", &format!("<body>{DELAY_LOAD}"), 1)
+        .replacen("</body>", &format!("{HARNESS}</body>"), 1);
     let result = Arc::new(Mutex::new(None));
     let hits = Arc::new(Mutex::new(Vec::new()));
     tokio::spawn(run_test_proxy(

@@ -4,6 +4,7 @@
   // 配置合法性以保存接口的 validate_config 为唯一来源，页面只保留交互层校验：
   // 连接名不能为空（它是 databases 的 key，服务端校验覆盖不到），JSON 语法错误单独拦截。
   function interactionIssues() {
+    if (!Object.keys(databases()).length) return [];
     const name = $("#nameInput") ? $("#nameInput").value.trim() : S.selected;
     return name ? [] : ["连接名称不能为空"];
   }
@@ -119,7 +120,7 @@
   }
   let savedTimer;
   async function save() {
-    if (S.busy || !isDirty()) return;
+    if (!S.loaded || S.busy || !isDirty()) return;
     // 右侧文本解析失败时不能只写表单里的旧数据，先让用户修好文本
     if (S.jsonError) { toast("JSON 无法解析，请先修正右侧文本", "err"); return; }
     const issues = interactionIssues();
@@ -133,7 +134,14 @@
       const result = await api("/api/config", { method: "POST", body: JSON.stringify({ raw }) });
       S.baselineData = JSON.parse(raw);
       S.backup = result.backup || null;
-      S.issues = [];
+      if (S.issues.length) {
+        S.issues = [];
+        // 不重建表单，保留等待保存期间的输入、光标和选区。
+        $(".head .strip")?.remove();
+        const name = $("#nameInput");
+        if (name?.value.trim() === S.selected) name.classList.remove("bad");
+        boardHtml = "";
+      }
       button.classList.add("done");
       clearTimeout(savedTimer);
       savedTimer = setTimeout(() => button.classList.remove("done"), 900);
@@ -158,24 +166,27 @@
     const source = rawInput.value;
     S.busy = "载入中…";
     renderCommit();
-    let payload;
     try {
-      payload = await api("/api/config");
+      const payload = await api("/api/config");
+      const problem = configShapeIssue(payload.data);
+      if (problem) throw new Error(payload.issues?.[0] || problem);
       if (before !== serialize() || source !== rawInput.value) {
         toast("重新载入期间配置已被修改，磁盘内容未应用", "err");
         return;
       }
+      S.backup = null;
+      S.path = payload.path;
+      S.baselineData = payload.data;
+      S.issues = payload.issues || [];
+      S.recommendedBlacklist = payload.recommendedBlacklist || {};
+      restoreSnapshot(keepSelection);
+      // 只有实际载入的配置才能作为保存基线，包括合法的空配置。
+      S.loaded = true;
+      if (text) toast(text);
     } finally {
       S.busy = false;
       renderCommit();
     }
-    S.backup = null;
-    S.path = payload.path;
-    S.baselineData = payload.data?.databases ? payload.data : { databases: {} };
-    S.issues = payload.issues || [];
-    S.recommendedBlacklist = payload.recommendedBlacklist || {};
-    restoreSnapshot(keepSelection);
-    if (text) toast(text);
   }
 
   function restoreSnapshot(keepSelection) {
@@ -589,6 +600,7 @@
   document.addEventListener("click", (event) => {
     const target = event.target.closest("[data-act],[data-seg] button,[data-switch]") || event.target.closest(".row");
     if (!target) return;
+    if (!S.loaded && !["reload", "quit"].includes(target.dataset.act)) return;
     const row = target.closest(".row");
     if (row) { selectConnection(row.dataset.name); return; }
     const seg = target.closest("[data-seg]");
@@ -649,6 +661,7 @@
   });
 
   rawInput.addEventListener("input", () => {
+    if (!S.loaded) return;
     const text = rawInput.value;
     $("#connectionResult")?.replaceChildren();
     renderPrint();
@@ -656,9 +669,10 @@
     try {
       const parsed = JSON.parse(text);
       if (S.scope === "one") failure = applyScopedJson(parsed);
-      else if (parsed?.databases && typeof parsed.databases === "object" && !Array.isArray(parsed.databases) &&
-        Object.values(parsed.databases).every(db => db && typeof db === "object" && !Array.isArray(db))) S.data = parsed;
-      else failure = "缺少 databases 对象";
+      else {
+        failure = configShapeIssue(parsed);
+        if (!failure) S.data = parsed;
+      }
     } catch (error) {
       failure = String(error.message || error);
     }
@@ -699,7 +713,8 @@
     if (names.length !== 1) return "当前连接视图只能包含一个连接";
     const name = names[0];
     const value = parsed[name];
-    if (!value || typeof value !== "object" || Array.isArray(value)) return "连接配置必须是对象";
+    const problem = databaseShapeIssue(value);
+    if (problem) return problem;
     // 键名变化按重命名处理：只动数据，渲染由 input handler 统一做一次
     const failure = renameDatabaseKey(S.selected, name);
     if (failure) return failure.message;
@@ -709,6 +724,7 @@
 
   document.addEventListener("keydown", (event) => {
     if (closed || $(".app").inert || event.isComposing || event.defaultPrevented) return;
+    if (!S.loaded) return;
     if (event.key === "Escape" && S.jsonOpen) { setJsonPanelOpen(false); return; }
     const meta = event.metaKey || event.ctrlKey;
     if (meta && event.key.toLowerCase() === "s") { event.preventDefault(); $("#saveBtn").click(); return; }

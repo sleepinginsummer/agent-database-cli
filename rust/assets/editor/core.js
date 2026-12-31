@@ -24,6 +24,7 @@
      状态
      ========================================================== */
   const S = {
+    loaded: false,
     path: "",
     data: { databases: {} },
     issues: [],
@@ -95,6 +96,43 @@
     }
     if (value === undefined || value === null) delete node[last];
     else node[last] = value;
+  }
+
+  // 进入可编辑状态前检查表单会遍历的容器和字段。业务规则仍由服务端校验。
+  const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+
+  function databaseShapeIssue(db) {
+    if (!isObject(db)) return "连接配置必须是对象";
+    for (const key of ["redisCluster", "sshTunnel"]) {
+      if (db[key] != null && !isObject(db[key])) return key + " 必须是对象";
+    }
+    for (const key of ["tags", "blacklist", "redisCluster.nodes"]) {
+      const value = getPath(db, key);
+      if (value != null && (!Array.isArray(value) || !value.every(item => typeof item === "string"))) {
+        return key + " 必须是字符串数组";
+      }
+    }
+    for (const key of ["type", "url", "group", "database", "passwordRef", "oracleDriver", "sqlclPath", "javaHome",
+      "sshTunnel.host", "sshTunnel.username", "sshTunnel.password", "sshTunnel.passwordRef", "sshTunnel.privateKey",
+      "sshTunnel.privateKeyPath", "sshTunnel.passphrase", "sshTunnel.passphraseRef", "sshTunnel.strictHostKeyChecking"]) {
+      const value = getPath(db, key);
+      if (value != null && typeof value !== "string") return key + " 必须是字符串";
+    }
+    for (const key of ["keepAliveSeconds", "maxRows", "sshTunnel.port", "sshTunnel.readyTimeout"]) {
+      const value = getPath(db, key);
+      if (value != null && !Number.isFinite(value)) return key + " 必须是数字";
+    }
+    if (db.readonly != null && typeof db.readonly !== "boolean") return "readonly 必须是布尔值";
+    return null;
+  }
+
+  function configShapeIssue(config) {
+    if (!isObject(config?.databases)) return "缺少 databases 对象";
+    for (const [name, db] of Object.entries(config.databases)) {
+      const problem = databaseShapeIssue(db);
+      if (problem) return name + "：" + problem;
+    }
+    return null;
   }
 
   // 剔除空值，避免写出会被 CLI 校验拒绝的内容（例如 password: ""、nodes: []）
