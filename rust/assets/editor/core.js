@@ -33,7 +33,6 @@
     backup: null,
     busy: false,
     jsonOpen: false,
-    textDirty: false,
     // 每个密文字段各自的显示状态：key 用字段名（url / sshTunnel.password / sshTunnel.passphrase）
     shown: {},
     railSignature: "",
@@ -152,7 +151,7 @@
     return serialize();
   }
 
-  const isDirty = () => serialize() !== serialize(S.baselineData);
+  const isDirty = () => Boolean(S.jsonError) || serialize() !== serialize(S.baselineData);
 
   // 每个连接单独和基线比，轨道里才能只在真正改过的连接上打点
   function rowDirty(name) {

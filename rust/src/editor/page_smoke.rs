@@ -52,6 +52,8 @@ const HARNESS: &str = r##"<script>
     result.steps.rowCount = document.querySelectorAll("#railList .row").length;
 
     // 测试按钮必须发送当前草稿，等待中禁用，失败后恢复且不改动 JSON。
+    const toggleJson = document.querySelector('.top-tools [data-act="toggle-json"]');
+    if (toggleJson.getAttribute("aria-expanded") !== "true") toggleJson.click();
     const originalFetch = window.fetch;
     const draftBeforeTest = document.querySelector("#rawInput").value;
     let testBody;
@@ -191,7 +193,9 @@ const HARNESS: &str = r##"<script>
     const scoped = JSON.parse(document.querySelector("#rawInput").value);
     const copyName = Object.keys(scoped)[0];
     scoped[copyName].tags = ["华东\r\n生产", "华东\n生产", "普通"];
+    document.querySelector('[data-seg="view"] [data-value="source"]').click();
     fill("#rawInput", JSON.stringify(scoped));
+    document.querySelector('[data-seg="view"] [data-value="preview"]').click();
     ensure(document.querySelectorAll('[data-chips="tags"] .chip').length === 3, "特殊标签应保持为独立项");
     document.querySelector('[data-act="rm-tag"][data-index="0"]').click();
     ensure(JSON.stringify(JSON.parse(document.querySelector("#rawInput").value)[copyName].tags) === JSON.stringify(["华东\n生产", "普通"]), "删除 CRLF 标签不能遗漏或误删 LF 标签");
@@ -204,6 +208,37 @@ const HARNESS: &str = r##"<script>
     ensure(JSON.stringify(persisted.data.databases[copyName].tags) === JSON.stringify(["普通"]), "删除结果必须能保存并重新读取");
     document.querySelector('[data-act="rm-tag"][data-index="0"]').click();
     ensure(!JSON.parse(document.querySelector("#rawInput").value)[copyName].tags, "删除最后一个标签后应清空标签字段");
+    // 延迟保存响应，验证新输入仍为草稿，撤销只恢复刚才提交的版本。
+    const save = document.querySelector("#saveBtn");
+    let completeSave;
+    let writes = 0;
+    window.fetch = (url, options) => {
+      if (url !== "/api/config") return originalFetch(url, options);
+      writes++;
+      return new Promise(resolve => { completeSave = resolve; });
+    };
+    fill('[data-bind="group"]', "已提交");
+    save.click();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true }));
+    fill('[data-bind="group"]', "继续输入");
+    completeSave(new Response("{}", { status: 200 }));
+    ensure(await until(() => !save.disabled), "新改动不应被标记为已保存");
+    const originalConfirm = window.confirm;
+    window.confirm = () => true;
+    document.querySelector("#discardBtn").click();
+    ensure(document.querySelector('[data-bind="group"]').value === "已提交" && save.disabled, "撤销应恢复提交快照");
+    const raw = document.querySelector("#rawInput");
+    ensure(raw.readOnly, "默认预览应只读");
+    document.querySelector('[data-seg="view"] [data-value="source"]').click();
+    fill("#rawInput", "{");
+    raw.blur();
+    save.click();
+    toggleJson.click();
+    ensure(raw.value === "{" && !document.querySelector("#jsonError").hidden, "失焦或收起不应覆盖错误草稿");
+    document.querySelector("#discardBtn").click();
+    ensure(writes === 1 && save.disabled && raw.readOnly, "重复提交、撤销和无效 JSON 不应请求磁盘");
+    window.confirm = originalConfirm;
+    window.fetch = originalFetch;
     result.steps.classification = true;
 
   } catch (error) {

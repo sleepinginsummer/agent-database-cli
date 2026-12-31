@@ -12,7 +12,7 @@
     })]);
     if (signature === S.railSignature) return;
     S.railSignature = signature;
-    $("#railCount").textContent = String(names.length).padStart(2, "0");
+    $("#railCount").textContent = names.length + " 个连接";
     const scrollTop = list.scrollTop;
     const scrollLeft = list.scrollLeft;
     const focused = document.activeElement;
@@ -220,6 +220,7 @@
   function renderBoard() {
     const names = Object.keys(databases());
     if (!names.length) {
+      boardHtml = "";
       $("#boardIn").innerHTML = '<div class="empty">' + icon("database", "i-l") +
         '<p>还没有连接配置</p>' +
         '<button class="btn btn-primary" data-act="add">' + icon("plus", "i-s") + '<span>新建连接</span></button></div>';
@@ -410,7 +411,7 @@
 
   // 打印纸只读表单状态，除非用户正在直接编辑文本，此时以文本为准
   function renderPrint() {
-    const editing = document.activeElement === rawInput;
+    const editing = S.jsonError || (!rawInput.readOnly && document.activeElement === rawInput);
     const text = editing ? rawInput.value : serializeScope();
     if (!editing && rawInput.value !== text) rawInput.value = text;
     const lines = text.split("\n");
@@ -445,7 +446,7 @@
     element.className = dirty ? "commit-state dirty" : "commit-state";
     const state = dirty
       ? '<span class="dot-dirty"></span><b>未保存</b><span>·</span><span>' + names.length + ' 个连接</span>'
-      : icon("circle-check", "i-s") + '<b>已同步</b><span>·</span><span>' + (S.backup ? "备份 " + esc(S.backup.split("/").pop()) : esc(S.path.split("/").pop() || "config.json")) + '</span>';
+      : icon("circle-check", "i-s") + '<b>已同步</b><span>·</span><span>' + names.length + ' 个连接</span>';
     // 每次按键都重建一次 innerHTML 会打断过渡动画，内容没变就不动 DOM
     if (commitStateHtml !== state) {
       commitStateHtml = state;
@@ -454,12 +455,15 @@
     const button = $("#saveBtn");
     button.disabled = !dirty || S.busy;
     button.classList.toggle("dirty", dirty);
-    const label = dirty ? '<span class="dot-dirty-btn"></span><span>保存</span>' : icon("save", "i-s") + "<span>保存</span>";
+    const label = S.busy ? icon("loader-circle", "i-s spin") + S.busy
+      : icon("save", "i-s") + "<span>保存配置</span>";
     if (saveButtonHtml !== label) {
       saveButtonHtml = label;
-      if (!S.busy) button.innerHTML = label;
+      button.innerHTML = label;
     }
-    $("#discardBtn").disabled = !dirty;
+    if (dirty) button.classList.remove("done");
+    $("#discardBtn").disabled = !dirty || S.busy;
+    $('[data-act="reload"]').disabled = $('[data-act="quit"]').disabled = S.busy;
   }
 
   function renderAll() {

@@ -12,20 +12,20 @@
    tokens
    ============================================================ */
 :root{
-  --ink-0:#111925;
-  --ink-1:#17212d;
-  --ink-2:#1e2937;
-  --ink-3:#27333f;
+  --ink-0:#101722;
+  --ink-1:#141e2b;
+  --ink-2:#182432;
+  --ink-3:#1c2a39;
   --line:rgba(210,234,250,.13);
   --line-2:rgba(210,234,250,.24);
   --text:#eef5fa;
   --dim:#a3b3c0;
   --dim-2:#7d8e9e;
   /* 页面强调色固定用 oracle 橙，不跟随当前连接的类型色 */
-  --copper:#ffa85c;
+  --copper:#ffad55;
   --copper-ink:#1c1204;
   --copper-soft:rgba(255,168,92,.15);
-  --danger:#ff4d5e;
+  --danger:#ff6875;
   --ok:#4ade8a;
   --mysql:#3cd7e8;
   --postgres:#8aacff;
@@ -39,7 +39,7 @@
   --sans:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
   --ease:cubic-bezier(.22,.61,.24,1);
   --spring:cubic-bezier(.2,.9,.24,1.1);
-  --rail-w:250px;
+  --rail-w:260px;
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -64,31 +64,6 @@ button{cursor:pointer}
 .i-l{width:20px;height:20px}
 .sprite{display:none}
 
-/* ============================================================
-   氛围层：网格 / 焦点光晕 / 颗粒
-   ============================================================ */
-.atmo{position:fixed;inset:0;pointer-events:none;z-index:0}
-.atmo.grid{
-  background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);
-  background-size:38px 38px;
-  opacity:.5;
-  -webkit-mask-image:radial-gradient(140% 110% at 50% -10%,#000 25%,transparent 88%);
-  mask-image:radial-gradient(140% 110% at 50% -10%,#000 25%,transparent 88%);
-}
-.atmo.glow{
-  left:calc(var(--mx,50%) - 320px);
-  top:calc(var(--my,40%) - 320px);
-  width:640px;height:640px;inset:auto;
-  background:radial-gradient(circle,color-mix(in srgb,var(--accent) 18%,transparent),transparent 64%);
-  opacity:.75;
-  transition:opacity .5s var(--ease);
-}
-.atmo.grain{
-  opacity:.035;z-index:40;mix-blend-mode:overlay;
-  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
-}
-/* 顶部环境光：给大面积底色一点方向感，避免整屏发闷 */
-.atmo.light{background:radial-gradient(120% 65% at 50% -18%,rgba(176,208,238,.11),transparent 62%)}
 
 /* ============================================================
    外壳
@@ -97,10 +72,10 @@ button{cursor:pointer}
 .shell{display:flex;min-height:0;border-top:1px solid var(--line)}
 
 /* ---------- 顶栏 ---------- */
-.top{display:flex;align-items:center;gap:18px;height:52px;padding:0 18px;position:relative}
-.brand{display:flex;align-items:center;gap:10px;color:var(--text)}
-.brand .i{width:17px;height:17px;color:var(--accent)}
-.brand b{font:600 13px/1 var(--mono);letter-spacing:.04em}
+.top{display:flex;align-items:center;gap:18px;height:54px;padding-right:18px;background:var(--ink-1)}
+.brand{display:flex;align-items:center;gap:10px;color:var(--text);height:100%;width:var(--rail-w);padding-left:18px;border-right:1px solid var(--line)}
+.brand .i{width:18px;height:18px;color:var(--accent)}
+.brand b{font:750 14px/1 var(--mono);letter-spacing:.2px}
 .brand span{color:var(--dim-2);font-size:12px}
 .top-path{
   flex:1;min-width:0;color:var(--dim);font:11.5px/1 var(--mono);
@@ -109,8 +84,8 @@ button{cursor:pointer}
 .top-path b{color:var(--text);font-weight:400;direction:ltr;unicode-bidi:embed}
 .top-tools{display:flex;align-items:center;gap:4px}
 .tool{
-  display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 10px;border-radius:var(--r);
-  color:var(--dim);font-size:12px;transition:color .18s var(--ease),background .18s var(--ease),transform .18s var(--spring);
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;height:34px;padding:0 10px;border:1px solid #34475a;border-radius:var(--r);
+  color:var(--text);font:600 12px var(--sans);transition:background .18s var(--ease);
 }
 .tool:hover{color:var(--text);background:var(--ink-2);transform:translateY(-1px)}
 .tool[aria-pressed="true"]{color:var(--accent);background:var(--copper-soft)}
@@ -119,7 +94,7 @@ button{cursor:pointer}
 /* ---------- 连接轨道 ---------- */
 .rail{
   width:var(--rail-w);flex:none;display:flex;flex-direction:column;min-height:0;
-  border-right:1px solid var(--line);background:linear-gradient(180deg,var(--ink-1),var(--ink-0));
+  border-right:1px solid var(--line);background:var(--ink-1);
 }
 .rail-head{
   display:flex;align-items:center;justify-content:space-between;
@@ -131,7 +106,7 @@ button{cursor:pointer}
 .rail-list::-webkit-scrollbar{width:8px}
 .rail-list::-webkit-scrollbar-thumb{background:var(--ink-3);border-radius:8px}
 .rail-controls{padding:0 10px 12px;display:grid;gap:8px}
-.rail-controls .inp{min-width:0;font-size:11px;padding:9px}
+.rail-controls .inp{min-width:0;height:36px;font-size:12px;padding:0 10px;background:var(--ink-0)}
 .rail-mode{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
 .rail-mode button{min-width:0;padding:7px 3px;font-size:10px;white-space:nowrap}
 .rail-section summary{padding:12px 6px 8px;color:var(--dim);font-size:11px;cursor:pointer;overflow-wrap:anywhere}
@@ -164,7 +139,7 @@ button{cursor:pointer}
 body:not(.booted) .dot-dirty{animation:blink 1.8s var(--ease) 2}
 @keyframes blink{0%,100%{opacity:.45}50%{opacity:1}}
 .rail-add{
-  display:flex;align-items:center;gap:9px;margin:0 10px 14px;padding:12px 14px;
+  display:flex;align-items:center;justify-content:center;gap:8px;margin:12px;min-height:36px;
   border:1px dashed var(--line-2);border-radius:var(--r);color:var(--dim);
   font-size:12.5px;transition:color .2s var(--ease),border-color .2s var(--ease),background .2s var(--ease);
 }
@@ -184,7 +159,7 @@ body:not(.booted) .dot-dirty{animation:blink 1.8s var(--ease) 2}
   letter-spacing:.18em;text-transform:uppercase;color:var(--db-accent,var(--accent));
 }
 .eyebrow .i{width:14px;height:14px}
-.head-tools{margin-left:auto;display:flex;gap:4px}
+.head-tools{margin-left:auto;display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;min-width:0}
 .icon-btn{
   display:inline-grid;place-items:center;width:32px;height:32px;border-radius:var(--r);color:var(--dim-2);
   transition:color .18s var(--ease),background .18s var(--ease),transform .18s var(--spring);
@@ -229,7 +204,8 @@ body:not(.booted) .dot-dirty{animation:blink 1.8s var(--ease) 2}
 .wire-db{display:inline-flex;align-items:center;gap:6px;padding:6px 2px;color:var(--text);font:12.5px/1 var(--mono)}
 
 /* ---------- 分组与字段 ---------- */
-.connection-result{color:var(--ok);font-size:12px;white-space:nowrap}
+.connection-result{color:var(--ok);font-size:12px;overflow-wrap:anywhere}
+.connection-result.failure{color:var(--danger)}
 .connection-result:empty{display:none}
 .suggest-field{position:relative;min-width:0}
 .suggest-menu{position:absolute;top:calc(100% + 6px);left:0;right:0;z-index:20;max-height:210px;overflow:auto;padding:5px;border:1px solid var(--line-2);border-radius:var(--r);background:var(--ink-2);box-shadow:0 12px 28px #0005}
@@ -343,7 +319,10 @@ textarea.inp{resize:vertical;min-height:74px;line-height:1.6}
 }
 body.json-open .print{width:min(430px,40vw);border-color:var(--line)}
 .print-in{display:flex;flex-direction:column;min-height:0;width:min(430px,40vw);height:100%}
-.print-head{display:flex;align-items:center;gap:9px;padding:13px 14px;border-bottom:1px solid var(--line);color:var(--dim)}
+.print-head{display:flex;align-items:center;gap:6px;min-height:62px;padding:10px 12px;border-bottom:1px solid var(--line);color:var(--dim)}
+.print-head b{flex:1}
+.print-head .icon-btn{flex:none}
+@media (max-width:440px){.print-head>b,.print-head>.i,.print-head>.size{display:none}.print-head{justify-content:space-between}}
 .print-head .i{color:var(--accent)}
 .print-head b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11.5px/1 var(--mono);font-weight:400;letter-spacing:.04em;color:var(--text)}
 /* 面板里的范围切换用小号分段控件，不抢标题的视觉重量 */
@@ -382,12 +361,7 @@ body.json-open .print{width:min(430px,40vw);border-color:var(--line)}
 .json-error .i{color:var(--danger)}
 
 /* ---------- 提交条 ---------- */
-.commit{position:relative;display:flex;align-items:center;gap:18px;padding:12px 18px;border-top:1px solid var(--line);background:var(--ink-1)}
-.commit::before{
-  content:"";position:absolute;top:-1px;left:0;height:1px;width:100%;transform:scaleX(0);transform-origin:left;
-  background:linear-gradient(90deg,transparent,var(--accent),transparent);
-}
-.commit.saving::before{animation:sweep .9s var(--ease)}
+.commit{position:relative;display:flex;align-items:center;gap:10px;height:60px;padding:0 18px;border-top:1px solid var(--line);background:var(--ink-1)}
 .commit-state{display:flex;align-items:center;gap:10px;min-width:0;color:var(--dim);font:11.5px/1.5 var(--mono)}
 .commit-state .i{width:14px;height:14px;color:var(--ok)}
 .commit-state b{color:var(--text);font-weight:400}
@@ -395,8 +369,8 @@ body.json-open .print{width:min(430px,40vw);border-color:var(--line)}
 .commit-state.dirty .i{color:var(--danger)}
 .hint{margin-left:auto;display:flex;align-items:center;gap:14px;color:var(--dim-2);font:11px/1 var(--mono)}
 kbd{padding:3px 6px;border:1px solid var(--line-2);border-radius:5px;background:var(--ink-2);font:10.5px/1 var(--mono);color:var(--dim)}
-.commit-tools{display:flex;align-items:center;gap:8px}
-.btn{padding:10px 15px;border-radius:var(--r);border:1px solid var(--line);color:var(--dim);font:12.5px/1 var(--sans);transition:all .2s var(--ease)}
+.commit-tools{display:flex;align-items:center;gap:8px;margin-left:auto;flex:none}
+.btn{padding:7px 12px;min-height:36px;border-radius:var(--r);border:1px solid #34475a;color:var(--text);font:600 12px/1 var(--sans);transition:background .2s var(--ease)}
 .btn:hover{color:var(--text);border-color:var(--line-2);transform:translateY(-1px)}
 .btn[disabled]{opacity:.4;pointer-events:none}
 .btn-primary{
@@ -406,11 +380,9 @@ kbd{padding:3px 6px;border:1px solid var(--line-2);border-radius:5px;background:
 .btn-primary:hover{background:#efb45f;color:var(--copper-ink);box-shadow:0 8px 26px -12px var(--copper)}
 .btn-primary .i{color:var(--copper-ink)}
 .btn-primary.done{background:var(--ok);border-color:var(--ok)}
-/* 有未保存改动时按钮换色 + 红点，和“已同步”的暗态区分开 */
-.btn-primary.dirty{background:linear-gradient(180deg,#ffb163,#ff8f3d);border-color:#ff9a4d;box-shadow:0 10px 30px -14px rgba(255,143,61,.9)}
-.btn-primary.dirty:hover{background:linear-gradient(180deg,#ffbb75,#ff9a4d);box-shadow:0 12px 34px -14px rgba(255,143,61,1)}
-.btn-primary.dirty .i{color:var(--copper-ink)}
-.dot-dirty-btn{width:7px;height:7px;border-radius:50%;background:var(--danger);box-shadow:0 0 8px 1px rgba(255,77,94,.7)}
+#saveBtn{min-height:38px}
+#saveBtn:disabled:not(.done){background:var(--ink-3);border-color:#34475a;color:var(--dim)}
+#saveBtn:disabled:not(.done) .i{color:inherit}
 .btn .spin{animation:spin 1s linear infinite}
 
 /* ---------- 提示 ---------- */
@@ -443,7 +415,6 @@ body:not(.booted) .name{animation:reveal .6s var(--ease) both}
 @keyframes reveal{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 @keyframes rowIn{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
 @keyframes flow{from{transform:translateX(-18px)}to{transform:translateX(64px)}}
-@keyframes sweep{from{transform:scaleX(0)}to{transform:scaleX(1);opacity:0}}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes toastIn{from{opacity:0;transform:translateY(10px) scale(.97)}to{opacity:1;transform:none}}
 @keyframes toastOut{to{opacity:0;transform:translateY(6px)}}
@@ -455,9 +426,9 @@ body:not(.booted) .name{animation:reveal .6s var(--ease) both}
 /* ============================================================
    自适应
    ============================================================ */
-@media (max-width:1180px){
-  body.json-open .print{width:min(380px,46vw)}
-  .print-in{width:min(380px,46vw)}
+@media (max-width:1240px){
+  .print{position:fixed;inset:54px 0 60px auto;z-index:10}
+  body.json-open .print,.print-in{width:min(480px,100vw)}
 }
 @media (max-width:900px){
   .shell{flex-direction:column}
@@ -469,14 +440,21 @@ body:not(.booted) .name{animation:reveal .6s var(--ease) both}
   .row{width:auto;padding:10px 14px;border:1px solid var(--line)}
   .board-in{padding:22px 18px 34px}
   /* 抽屉停在提交条上方，保存按钮不会被盖住 */
-  .print{position:fixed;inset:auto 0 64px 0;width:100%!important;height:min(70vh,calc(100vh - 200px));border-left:0;border-top:1px solid var(--line);transform:translateY(120%);transition:transform .4s var(--ease);z-index:45}
+  .print{inset:auto 0 60px 0;width:100%!important;height:min(70vh,calc(100vh - 200px));border-left:0;border-top:1px solid var(--line);transform:translateY(120%);transition:transform .25s var(--ease)}
   body.json-open .print{transform:none}
   .print-in{width:100%}
   .grid{grid-template-columns:minmax(0,1fr)}
   .hint{display:none}
   /* 窄屏只留图标，避免顶栏挤成两行 */
   .tool span{display:none}
-  .tool{padding:0 8px}
+  .top{justify-content:space-between;gap:4px;padding-right:12px}
+  .brand{border:0;width:auto;padding-left:12px}
+  .top-path,.brand span,.commit-state span:not(.dot-dirty){display:none}
+  .tool{width:34px;padding:0}
+  .commit{padding:0 12px}
+  .rail{overflow:auto;max-height:max(240px,38vh)}
+  .rail-list{min-height:58px}
+  .head-top{flex-wrap:wrap}
 }
 </style>
 </head>
@@ -517,10 +495,6 @@ body:not(.booted) .name{animation:reveal .6s var(--ease) both}
 <symbol id="i-plug-zap" viewBox="0 0 24 24"><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z" /> <path d="m2 22 3-3" /> <path d="M7.5 13.5 10 11" /> <path d="M10.5 16.5 13 14" /> <path d="m18 3-4 4h6l-4 4" /></symbol>
 </svg>
 
-<div class="atmo light"></div>
-<div class="atmo grid"></div>
-<div class="atmo glow" id="glow"></div>
-<div class="atmo grain"></div>
 
 <div class="app">
   <header class="top">
@@ -531,14 +505,14 @@ body:not(.booted) .name{animation:reveal .6s var(--ease) both}
     <div class="top-path" id="topPath"></div>
     <div class="top-tools">
       <button class="tool" data-act="reload" title="从磁盘重新载入"><svg class="i i-s"><use href="#i-refresh-cw"></use></svg><span>重新载入</span></button>
-      <button class="tool" data-act="toggle-json" aria-pressed="false" title="JSON 面板"><svg class="i i-s"><use href="#i-braces"></use></svg><span>JSON</span></button>
+      <button class="tool" data-act="toggle-json" aria-controls="print" aria-expanded="false" aria-pressed="false" title="打开 JSON"><svg class="i i-s"><use href="#i-braces"></use></svg><span>JSON</span></button>
       <button class="tool danger" data-act="quit" title="关闭编辑服务"><svg class="i i-s"><use href="#i-power"></use></svg><span>关闭</span></button>
     </div>
   </header>
 
   <main class="shell">
     <nav class="rail">
-      <div class="rail-head"><span>连接</span><b id="railCount">00</b></div>
+      <div class="rail-head"><span>数据库连接</span><b id="railCount"></b></div>
       <div class="rail-controls"><input class="inp" id="railSearch" type="search" placeholder="搜索连接、分组或标签" aria-label="搜索连接、分组或标签"><div class="seg rail-mode" data-seg="listMode" role="group" aria-label="连接展示方式"><button data-value="all" aria-pressed="true">全部</button><button data-value="group" aria-pressed="false">按分组</button><button data-value="tags" aria-pressed="false">按标签</button></div></div>
       <ul class="rail-list" id="railList"></ul>
       <button class="rail-add" data-act="add"><svg class="i i-s"><use href="#i-plus"></use></svg><span>新建连接</span></button>
@@ -548,12 +522,16 @@ body:not(.booted) .name{animation:reveal .6s var(--ease) both}
       <div class="board-in" id="boardIn"></div>
     </section>
 
-    <aside class="print" id="print">
+    <aside class="print" id="print" inert aria-label="JSON 编辑器">
       <div class="print-in">
         <div class="print-head">
           <svg class="i i-s"><use href="#i-file-json"></use></svg>
           <b id="printTitle">config.json</b>
           <span class="size" id="printSize">0 B</span>
+          <div class="seg mini" data-seg="view" role="group" aria-label="JSON 编辑模式">
+            <button data-value="preview" aria-pressed="true">预览</button>
+            <button data-value="source" aria-pressed="false">源码</button>
+          </div>
           <div class="seg mini" data-seg="scope" role="group" aria-label="JSON 范围">
             <button data-value="all" data-focus-key="scope-all">全局</button>
             <button data-value="one" data-focus-key="scope-one">当前连接</button>
@@ -563,7 +541,7 @@ body:not(.booted) .name{animation:reveal .6s var(--ease) both}
         </div>
         <div class="editor">
           <pre id="hlLayer" aria-hidden="true"></pre>
-          <textarea id="rawInput" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="配置文件 JSON"></textarea>
+          <textarea id="rawInput" readonly spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="配置文件 JSON"></textarea>
         </div>
         <div class="json-error" id="jsonError" hidden><svg class="i i-s"><use href="#i-triangle-alert"></use></svg><span></span></div>
       </div>
@@ -571,20 +549,20 @@ body:not(.booted) .name{animation:reveal .6s var(--ease) both}
   </main>
 
   <footer class="commit" id="commit">
-    <div class="commit-state" id="commitState"></div>
+    <div class="commit-state" id="commitState" role="status"></div>
     <div class="hint">
       <span><kbd>⌘S</kbd> 保存</span>
       <span><kbd>⌘J</kbd> JSON 面板</span>
       <span><kbd>↑</kbd><kbd>↓</kbd> 切换连接</span>
     </div>
     <div class="commit-tools">
-      <button class="btn" data-act="discard" id="discardBtn">丢弃改动</button>
-      <button class="btn btn-primary" data-act="save" id="saveBtn"><svg class="i i-s"><use href="#i-save"></use></svg><span>保存</span></button>
+      <button class="btn" data-act="discard" id="discardBtn" disabled>撤销改动</button>
+      <button class="btn btn-primary" data-act="save" id="saveBtn" disabled>保存配置</button>
     </div>
   </footer>
 </div>
 
-<div class="toasts" id="toasts"></div>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
 <script>
 (function () {

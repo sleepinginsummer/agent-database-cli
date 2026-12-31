@@ -27,13 +27,17 @@
     return base + "-" + index;
   }
 
+  function editNewConnection(name) {
+    applySegment("view", "preview");
+    S.search = $("#railSearch").value = "";
+    setSelected(name);
+    renderAll();
+    $("#nameInput").select();
+  }
   function addConnection() {
     const name = uniqueName("new-mysql");
     databases()[name] = { type: "mysql", url: "", readonly: true };
-    setSelected(name);
-    renderAll();
-    const input = $("#nameInput");
-    if (input) { input.focus(); input.select(); }
+    editNewConnection(name);
   }
 
   function duplicateConnection() {
@@ -41,18 +45,19 @@
     if (source.passwordRef) delete source.passwordRef;
     const name = uniqueName(S.selected + "-copy");
     databases()[name] = source;
-    setSelected(name);
-    renderAll();
-    toast("已复制为 " + name);
+    editNewConnection(name);
+    toast("已复制为“" + name + "”");
   }
 
   function removeConnection() {
     const name = S.selected;
-    if (!window.confirm("删除连接 " + name + "？")) return;
+    if (!window.confirm("删除连接“" + name + "”吗？保存配置后生效。")) return;
+    const index = Object.keys(databases()).indexOf(name);
     delete databases()[name];
-    setSelected(Object.keys(databases())[0] || null);
+    const remaining = Object.keys(databases());
+    setSelected(remaining[Math.min(index, remaining.length - 1)] || null);
     renderAll();
-    toast("已删除 " + name);
+    toast("已删除“" + name + "”");
   }
 
   // 纯数据操作：只重排 key 并更新当前选中项，不碰 DOM、不渲染、不提示
@@ -80,21 +85,29 @@
     if (issues.length) { toast(issues[0], "err"); return; }
     const name = S.selected;
     const body = JSON.stringify({ name, database: cleanDatabase(current()) });
+    const target = current();
+    const isCurrent = () => !S.jsonError && target === current() && S.selected === name &&
+      JSON.stringify({ name, database: cleanDatabase(current()) }) === body;
     testingConnection = true;
     const result = $("#connectionResult");
-    if (result) result.textContent = "";
+    result.classList.remove("failure");
+    result.textContent = "正在连接…";
     const button = $('[data-act="test-connection"]');
     button.disabled = true;
     button.textContent = "测试中…";
     try {
       await api("/api/test-connection", { method: "POST", body });
       // 异步完成时只更新发起测试的连接，避免把结果显示到其他连接。
-      if (S.selected === name && JSON.stringify({ name, database: cleanDatabase(current()) }) === body) {
+      if (isCurrent()) {
         const result = $("#connectionResult");
         if (result) result.textContent = "连接成功";
       }
     } catch (error) {
-      toast(name + "：" + error.message, "err");
+      if (isCurrent()) {
+        const result = $("#connectionResult");
+        result.classList.add("failure");
+        result.textContent = "连接失败：" + error.message;
+      }
     } finally {
       testingConnection = false;
       const activeButton = $('[data-act="test-connection"]');
@@ -104,31 +117,30 @@
       }
     }
   }
+  let savedTimer;
   async function save() {
-    if (S.busy) return;
+    if (S.busy || !isDirty()) return;
     // 右侧文本解析失败时不能只写表单里的旧数据，先让用户修好文本
     if (S.jsonError) { toast("JSON 无法解析，请先修正右侧文本", "err"); return; }
     const issues = interactionIssues();
     if (issues.length) { flashIssues(issues); return; }
-    S.busy = true;
+    S.busy = "保存中…";
     renderCommit();
     const button = $("#saveBtn");
-    button.innerHTML = icon("loader-circle", "i-s spin") + "<span>写入</span>";
+    // 只确认请求发出时的快照，等待响应期间用户仍可编辑。
     const raw = serialize();
     try {
       const result = await api("/api/config", { method: "POST", body: JSON.stringify({ raw }) });
-      S.baselineData = clone(S.data);
+      S.baselineData = JSON.parse(raw);
       S.backup = result.backup || null;
       S.issues = [];
-      $("#rawInput").value = raw;
-      S.textDirty = false;
-      renderPrint();
       button.classList.add("done");
-      button.innerHTML = icon("check", "i-s") + "<span>已保存</span>";
-      $("#commit").classList.add("saving");
-      setTimeout(() => { $("#commit").classList.remove("saving"); button.classList.remove("done"); }, 900);
-      toast("已写入 " + result.bytes + " B" + (result.backup ? "，备份 " + result.backup.split("/").pop() : ""));
-      renderAll();
+      clearTimeout(savedTimer);
+      savedTimer = setTimeout(() => button.classList.remove("done"), 900);
+      const backup = S.backup ? "，备份 " + S.backup.split(/[\\/]/).pop() : "";
+      toast((isDirty() ? "配置已保存，后续改动尚未保存" : "配置已保存") + backup);
+      renderRail();
+      renderPrint();
     } catch (error) {
       // 保存失败的规则来自服务端 validate_config，按原文贴回页面即可
       toast(error.message, "err");
@@ -137,31 +149,59 @@
       renderBoard();
     } finally {
       S.busy = false;
-      setTimeout(() => {
-        button.innerHTML = icon("save", "i-s") + "<span>保存</span>";
-        renderCommit();
-      }, 900);
+      renderCommit();
     }
   }
 
   async function load(text, keepSelection) {
-    const payload = await api("/api/config");
+    const before = serialize();
+    const source = rawInput.value;
+    S.busy = "载入中…";
+    renderCommit();
+    let payload;
+    try {
+      payload = await api("/api/config");
+      if (before !== serialize() || source !== rawInput.value) {
+        toast("重新载入期间配置已被修改，磁盘内容未应用", "err");
+        return;
+      }
+    } finally {
+      S.busy = false;
+      renderCommit();
+    }
+    S.backup = null;
     S.path = payload.path;
-    S.data = payload.data && payload.data.databases ? payload.data : { databases: {} };
+    S.baselineData = payload.data?.databases ? payload.data : { databases: {} };
     S.issues = payload.issues || [];
     S.recommendedBlacklist = payload.recommendedBlacklist || {};
-    S.baselineData = clone(S.data);
-    if (!keepSelection || !databases()[S.selected]) setSelected(Object.keys(databases())[0] || null);
-    $("#rawInput").value = serializeScope();
-    S.textDirty = false;
-    renderAll();
-    renderPrint();
+    restoreSnapshot(keepSelection);
     if (text) toast(text);
   }
 
+  function restoreSnapshot(keepSelection) {
+    S.data = clone(S.baselineData);
+    S.shown = {};
+    S.secrets = {};
+    boardHtml = "";
+    if (!keepSelection || !databases()[S.selected]) setSelected(Object.keys(databases())[0] || null);
+    clearJsonError();
+    rawInput.value = serializeScope();
+    applySegment("view", "preview");
+    renderAll();
+  }
+
+  let closed = false;
   async function quit() {
-    if (isDirty() && !window.confirm("有未保存的改动，仍要关闭编辑服务？")) return;
-    try { await api("/api/shutdown", { method: "POST", body: "{}" }); } catch (error) { /* 服务已关闭 */ }
+    if (isDirty() && !window.confirm("当前修改尚未保存，仍要关闭编辑服务吗？")) return;
+    $(".app").inert = true;
+    try {
+      await api("/api/shutdown", { method: "POST", body: "{}" });
+    } catch (error) {
+      $(".app").inert = false;
+      toast(error.message, "err");
+      return;
+    }
+    closed = true;
     document.body.innerHTML = '<div class="closed">' + icon("power", "i-l") +
       '<p>编辑服务已关闭<br>重新启动：agent-database-cli editor start</p></div>';
   }
@@ -396,6 +436,16 @@
       renderRail();
       return;
     }
+    if (key === "view") {
+      if (S.jsonError) return rawInput.focus();
+      if (rawInput.readOnly === (value !== "source")) return;
+      rawInput.readOnly = value !== "source";
+      board.inert = !rawInput.readOnly;
+      $$('[data-seg="view"] button').forEach(button => button.setAttribute("aria-pressed", String(button.dataset.value === value)));
+      if (!rawInput.readOnly) rawInput.focus();
+      else renderPrint();
+      return;
+    }
     if (key === "scope") {
       // 面板范围不影响表单和轨道，重画 JSON 面板即可
       S.scope = value === "all" ? "all" : "one";
@@ -548,23 +598,49 @@
     if (ACTIONS[action]) { ACTIONS[action](target); return; }
     if (action === "save") save();
     if (action === "discard") {
-      if (!isDirty() || window.confirm("丢弃未保存的改动？")) load("已重新载入磁盘内容", true);
+      if (!isDirty() || !window.confirm("撤销所有未保存的改动吗？")) return;
+      S.issues = [];
+      restoreSnapshot(true);
+      toast("已撤销未保存的改动");
     }
     if (action === "reload") {
-      if (!isDirty() || window.confirm("丢弃未保存的改动并重新载入？")) load("已重新载入磁盘内容", true);
+      if (isDirty() && !window.confirm("当前修改尚未保存，仍要从磁盘重新载入吗？")) return;
+      load("已从磁盘重新载入", true).catch(error => toast(error.message, "err"));
     }
     if (action === "toggle-json") {
-      S.jsonOpen = !S.jsonOpen;
-      document.body.classList.toggle("json-open", S.jsonOpen);
-      $$('[data-act="toggle-json"]').forEach((element) => element.setAttribute("aria-pressed", String(S.jsonOpen)));
-      if (S.jsonOpen) renderPrint();
+      setJsonPanelOpen(!S.jsonOpen);
     }
     if (action === "copy") {
-      navigator.clipboard.writeText($("#rawInput").value).then(() => toast("已复制 JSON"));
+      copyJson();
     }
     if (action === "quit") quit();
   });
 
+  async function copyJson() {
+    try {
+      await navigator.clipboard.writeText(rawInput.value);
+      toast("JSON 已复制");
+    } catch {
+      toast("浏览器未允许访问剪贴板", "err");
+    }
+  }
+
+  function setJsonPanelOpen(open) {
+    if (!open && S.jsonError) {
+      rawInput.focus();
+      return toast("请先修正 JSON 或撤销改动", "err");
+    }
+    if (!open) applySegment("view", "preview");
+    S.jsonOpen = open;
+    document.body.classList.toggle("json-open", open);
+    $("#print").inert = !open;
+    const toggle = $('.top-tools [data-act="toggle-json"]');
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.setAttribute("aria-pressed", String(open));
+    toggle.title = open ? "关闭 JSON" : "打开 JSON";
+    if (!open && $("#print").contains(document.activeElement)) toggle.focus();
+    if (open) renderPrint();
+  }
   // 高亮层在文本层下面，滚动必须跟随文本层
   rawInput.addEventListener("scroll", () => {
     const layer = $("#hlLayer");
@@ -574,13 +650,14 @@
 
   rawInput.addEventListener("input", () => {
     const text = rawInput.value;
-    S.textDirty = true;
+    $("#connectionResult")?.replaceChildren();
     renderPrint();
     let failure = null;
     try {
       const parsed = JSON.parse(text);
       if (S.scope === "one") failure = applyScopedJson(parsed);
-      else if (parsed && typeof parsed === "object" && parsed.databases) S.data = parsed;
+      else if (parsed?.databases && typeof parsed.databases === "object" && !Array.isArray(parsed.databases) &&
+        Object.values(parsed.databases).every(db => db && typeof db === "object" && !Array.isArray(db))) S.data = parsed;
       else failure = "缺少 databases 对象";
     } catch (error) {
       failure = String(error.message || error);
@@ -589,8 +666,7 @@
       showJsonError(failure);
       return;
     }
-    S.jsonError = null;
-    $("#jsonError").hidden = true;
+    clearJsonError();
     // 文本解析成功后表单要跟着走，否则左侧还停留在旧值
     renderRail();
     renderBoard();
@@ -599,22 +675,20 @@
     renderScope();
   });
 
-  rawInput.addEventListener("blur", () => {
-    if (!S.textDirty) return;
-    S.textDirty = false;
-    // 无效文本（语法错误或结构不合法）在失焦时回填最后一次有效内容，并明确告知，
-    // 避免表单和文本长期不一致，也避免带着一份没生效的文本去保存
-    if (!S.jsonError) return;
+  function clearJsonError() {
     S.jsonError = null;
     $("#jsonError").hidden = true;
-    renderPrint();
-    toast("JSON 未生效，已恢复为当前配置", "err");
-  });
+    board.inert = !rawInput.readOnly;
+    $(".rail").inert = $('[data-seg="scope"]').inert = false;
+  }
 
   function showJsonError(message) {
     const element = $("#jsonError");
     element.hidden = false;
     S.jsonError = message;
+    // 错误草稿保留到用户修正或明确撤销，避免失焦后保存旧配置。
+    board.inert = $(".rail").inert = $('[data-seg="scope"]').inert = true;
+    renderCommit();
     element.lastElementChild.textContent = message;
   }
 
@@ -634,43 +708,32 @@
   }
 
   document.addEventListener("keydown", (event) => {
+    if (closed || $(".app").inert || event.isComposing || event.defaultPrevented) return;
+    if (event.key === "Escape" && S.jsonOpen) { setJsonPanelOpen(false); return; }
     const meta = event.metaKey || event.ctrlKey;
-    if (meta && event.key.toLowerCase() === "s") { event.preventDefault(); save(); return; }
+    if (meta && event.key.toLowerCase() === "s") { event.preventDefault(); $("#saveBtn").click(); return; }
     if (meta && event.key.toLowerCase() === "j") {
       event.preventDefault();
       const button = $('.top-tools [data-act="toggle-json"]');
       if (button) button.click();
       return;
     }
-    if (event.target.closest("input,textarea")) return;
-    const names = Object.keys(databases());
+    if (!rawInput.readOnly || S.jsonError || meta || event.altKey || event.target.closest?.("input,textarea,select")) return;
+    if (event.key === "n") { event.preventDefault(); addConnection(); return; }
+    const step = ["ArrowDown", "j"].includes(event.key) ? 1 : ["ArrowUp", "k"].includes(event.key) ? -1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    // 搜索和折叠后只遍历仍可见的连接，多标签入口按首次出现去重。
+    const rows = $$("#railList .row").filter(row => row.getClientRects().length);
+    const names = [...new Set(rows.map(row => row.dataset.name))];
     if (!names.length) return;
-    const index = names.indexOf(S.selected);
-    if (event.key === "ArrowDown" || event.key === "j") {
-      event.preventDefault();
-      selectConnection(names[Math.min(index + 1, names.length - 1)]);
-    }
-    if (event.key === "ArrowUp" || event.key === "k") {
-      event.preventDefault();
-      selectConnection(names[Math.max(index - 1, 0)]);
-    }
-    if (event.key === "n") { event.preventDefault(); addConnection(); }
+    const index = Math.max(0, Math.min(names.length - 1, names.indexOf(S.selected) + step));
+    selectConnection(names[index]);
+    rows.find(row => row.dataset.name === S.selected)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   });
 
   window.addEventListener("beforeunload", (event) => {
-    if (!isDirty()) return;
+    if (closed || !isDirty()) return;
     event.preventDefault();
     event.returnValue = "";
   });
-
-  /* 指针光晕 */
-  let frame = 0;
-  window.addEventListener("pointermove", (event) => {
-    if (frame) return;
-    frame = requestAnimationFrame(() => {
-      frame = 0;
-      document.documentElement.style.setProperty("--mx", event.clientX + "px");
-      document.documentElement.style.setProperty("--my", event.clientY + "px");
-    });
-  });
-

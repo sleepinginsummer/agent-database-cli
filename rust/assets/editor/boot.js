@@ -22,6 +22,7 @@
   );
 
   setInterval(async () => {
+    if (closed) return;
     const idle = Date.now() - lastActivity;
     if (idle >= IDLE_CLOSE_MS - HEARTBEAT_MS && !warned) {
       warned = true;
@@ -51,12 +52,9 @@
     setTimeout(() => document.body.classList.add("booted"), 900);
     try {
       await load();
-      if (window.matchMedia("(min-width:1440px)").matches) {
-        S.jsonOpen = true;
-        document.body.classList.add("json-open");
-        $$('[data-act="toggle-json"]').forEach((element) => element.setAttribute("aria-pressed", "true"));
-        renderPrint();
-      }
+      const wide = window.matchMedia("(min-width:1241px)");
+      setJsonPanelOpen(wide.matches);
+      wide.addEventListener("change", event => { if (!closed) setJsonPanelOpen(event.matches); });
     } catch (error) {
       toast(error.message, "err");
     }
