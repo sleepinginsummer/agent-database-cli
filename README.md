@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Node.js-%3E%3D20-339933?logo=node.js&logoColor=white" alt="Node.js >=20">
   <img src="https://img.shields.io/badge/npm-%3E%3D10-CB3837?logo=npm&logoColor=white" alt="npm >=10">
   <img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6" alt="sys win/mac/linux">
-  <img src="https://img.shields.io/badge/release-v0.8.0-blue" alt="release v0.8.0">
+  <img src="https://img.shields.io/badge/release-v0.8.1-blue" alt="release v0.8.1">
 </p>
 
 [核心优势](#核心优势) · [AI 一键安装](#ai-一键安装) · [手动安装](#手动全局安装) · [配置与可视化 UI](#配置) · [更新与卸载](#更新与卸载) · [许可证](#许可证)

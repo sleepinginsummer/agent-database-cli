@@ -12,7 +12,7 @@ Visual Config UI · Native Rust Drivers · Persistent Daemon Pool · Flexible Fl
   <img src="https://img.shields.io/badge/Node.js-%3E%3D20-339933?logo=node.js&logoColor=white" alt="Node.js >=20">
   <img src="https://img.shields.io/badge/npm-%3E%3D10-CB3837?logo=npm&logoColor=white" alt="npm >=10">
   <img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6" alt="sys win/mac/linux">
-  <img src="https://img.shields.io/badge/release-v0.8.0-blue" alt="release v0.8.0">
+  <img src="https://img.shields.io/badge/release-v0.8.1-blue" alt="release v0.8.1">
 </p>
 
 [Key Highlights](#key-highlights) · [AI One-Click Install](#ai-one-click-installation) · [Manual Install](#manual-global-install) · [Configuration & Web UI](#configuration) · [Update & Uninstall](#update--uninstall) · [License](#license)
