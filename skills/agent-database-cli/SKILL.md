@@ -7,6 +7,14 @@ description: 使用本地 agent-database-cli 安全操作已配置的数据库�
 
 `agent-database-cli` 是一个基于本地配置的多数据库命令行工具，用于让 AI 或用户安全地操作数据库。
 
+用户给出连接名和明确的只读查询时，第一步直接执行下面这一条命令。把完整查询作为 `--command` 的一个参数，保留引号和大小写。默认返回 JSON，表格才加 `--format table`。不先查帮助、列连接、测试连接、启动 daemon 或读取配置文件。危险操作仍按下文确认。
+
+```bash
+agent-database-cli exec --db "<databaseName>" --command "<command>"
+```
+
+只要求测试连接时用 `agent-database-cli test --db "<databaseName>"`。缺少连接名时才用 `list` 匹配。CLI 自动加载配置，手动读取配置文件前需要用户确认。
+
 它能做的事：
 
 - 列出支持的数据库类型和本地已配置数据库连接
@@ -48,7 +56,7 @@ description: 使用本地 agent-database-cli 安全操作已配置的数据库�
 
 ## 环境校验
 
-调用前优先检查 CLI 是否可用：
+仅在用户要求检查环境或命令找不到时执行以下诊断。
 
 ```bash
 agent-database-cli --help
@@ -180,10 +188,15 @@ agent-database-cli exec --db local-mongodb --command '{"find":{"collection":"use
 
 返回值：
 
-- 成功时 stdout 输出 `rows`、`fields`、`rowCount`
+- 默认 JSON 中，`fields` 给出列名和顺序，`rows` 是行对象数组，`rowCount` 是行数。
 - 命中黑名单、违反只读模式、命令执行失败时 stderr 输出错误，退出码为 `1`
 - SQLcl Oracle 模式会解析 SQLcl JSON 输出，成功时同样返回统一的 `rows`、`fields`、`rowCount`；仅在无法解析为 JSON 时才以 `output` 字段返回原始文本
 
+### MySQL 结果判读
+
+- 同名列首次保留原名，后续从 `_2` 开始编号，跳过已有列名。`SELECT 1 AS item, 2 AS item, 3 AS item_2` 的 `fields` 为 `["item","item_3","item_2"]`。按返回的列名取值，不能覆盖前一列。
+- 零行也保留列名。例如 `SELECT 1 AS id WHERE 1=0` 返回 `fields: ["id"]`、`rows: []`、`rowCount: 0`。这是成功的空结果，无需重试。
+- 数字可能是 JSON 字符串（如 `"1"`），也可能是数字（如 `1`）。按实际类型读取，只有计算时才按精度需要转换。长整数和精确小数不要直接转成浮点数。SQL `NULL` 对应 JSON `null`，要与空字符串和零区分。
 ## meta
 
 用 `meta` 查元信息。
