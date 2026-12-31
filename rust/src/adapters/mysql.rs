@@ -125,12 +125,8 @@ async fn read_rows(
                         _ => 16,
                     })
                     .sum::<usize>();
-            let object = fields
-                .iter()
-                .cloned()
-                .zip(values.into_iter().map(mysql_value_to_json))
-                .collect();
-            rows.push(Value::Object(object), bytes, &mut sink).await?;
+            let row = values.into_iter().map(mysql_value_to_json).collect();
+            rows.push(&fields, row, bytes, &mut sink).await?;
             if rows.count >= cap {
                 truncated = stream.next().await.transpose()?.is_some();
                 break;

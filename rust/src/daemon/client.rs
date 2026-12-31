@@ -53,11 +53,11 @@ async fn read_response(
         if !batches || !buffer.starts_with('[') {
             return parse_daemon_response(&buffer);
         }
-        let rows: Vec<serde_json::Value> = serde_json::from_str(&buffer)?;
-        anyhow::ensure!(!rows.is_empty(), "daemon 返回空批次");
+        let (fields, rows): (Vec<String>, Vec<Vec<serde_json::Value>>) =
+            serde_json::from_str(&buffer)?;
         pending
-            .get_or_insert_with(crate::batches::Pending::new)
-            .append(&rows)?;
+            .get_or_insert_with(|| crate::batches::Pending::new(fields.clone()))
+            .append_batch(&fields, rows)?;
     }
 }
 fn parse_daemon_response(buffer: &str) -> Result<DaemonResponse> {
@@ -89,8 +89,15 @@ mod tests {
 
     #[tokio::test]
     async fn framed_reply_requires_a_complete_successful_tail() {
-        let chunk = "[{\"x\":\"中文\"}]\n";
-        for end in ["", "{", "[]\n", "[null]\n"] {
+        let chunk = "[[\"x\"],[[\"中文\"]]]\n";
+        for end in [
+            "",
+            "{",
+            "[]\n",
+            "[null]\n",
+            "[[\"y\"],[[1]]]\n",
+            "[[\"x\"],[[1,2]]]\n",
+        ] {
             let wire = format!("{chunk}{end}");
             assert!(read_response(wire.as_bytes(), true, &mut None)
                 .await

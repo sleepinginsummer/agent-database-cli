@@ -1,4 +1,4 @@
-//! JSON 查询的分批传输。每个中间帧是行数组，最终帧沿用原来的响应对象。
+//! JSON 查询的中间帧为 [列名数组, 按位置排列的行数组]，最终帧沿用原来的响应对象。
 //! 对端没有声明支持时不发中间帧。查询失败、传输中断时，已收的行绝不写到 stdout。
 use crate::types::QueryResult;
 use anyhow::{ensure, Result};
@@ -13,7 +13,7 @@ const BYTES: usize = 256 * 1024;
 
 #[derive(Default)]
 pub struct Rows {
-    pending: Vec<Value>,
+    pending: Vec<Vec<Value>>,
     bytes: usize,
     pub count: usize,
 }
@@ -22,7 +22,8 @@ impl Rows {
     // 除行数外还按输入字节估算大小，单个超宽行最多独占一批。
     pub async fn push(
         &mut self,
-        row: Value,
+        fields: &[String],
+        row: Vec<Value>,
         bytes: usize,
         sink: &mut Option<Sink<'_>>,
     ) -> Result<()> {
@@ -31,7 +32,7 @@ impl Rows {
         self.bytes = self.bytes.saturating_add(bytes);
         if let Some(writer) = sink {
             if self.pending.len() >= ROWS || self.bytes >= BYTES {
-                let mut frame = serde_json::to_vec(&self.pending)?;
+                let mut frame = serde_json::to_vec(&(fields, &self.pending))?;
                 frame.push(b'\n');
                 writer.write_all(&frame).await?;
                 self.pending.clear();
@@ -43,7 +44,11 @@ impl Rows {
 
     pub fn finish(self, fields: Vec<String>, truncated: bool) -> QueryResult {
         QueryResult {
-            rows: self.pending,
+            rows: self
+                .pending
+                .into_iter()
+                .map(|row| row_object(&fields, row))
+                .collect(),
             fields: Some(fields),
             row_count: Some(self.count as u64),
             truncated,
@@ -51,7 +56,11 @@ impl Rows {
     }
 }
 
-// 只有收到中间帧时才创建暂存文件。Unix 创建后立即解除目录项，Windows 关闭句柄自动清除。
+fn row_object(fields: &[String], row: Vec<Value>) -> Value {
+    Value::Object(fields.iter().cloned().zip(row).collect())
+}
+
+// 超过 1 MiB 才创建暂存文件。Unix 立即解除目录项，Windows 关闭句柄自动清除。
 // 不保留可复用文件名，也不在错误中回显数据。小查询完全不经过文件系统。
 fn anonymous_file() -> Result<File> {
     let mut opts = File::options();
@@ -77,14 +86,16 @@ fn anonymous_file() -> Result<File> {
 }
 
 pub struct Pending {
+    fields: Vec<String>,
     buffer: Vec<u8>,
     file: Option<File>,
     count: u64,
 }
 
 impl Pending {
-    pub fn new() -> Self {
+    pub fn new(fields: Vec<String>) -> Self {
         Self {
+            fields,
             buffer: b"{\n  \"rows\": [".to_vec(),
             file: None,
             count: 0,
@@ -117,7 +128,19 @@ impl Pending {
         Ok(())
     }
 
-    pub fn append(&mut self, rows: &[Value]) -> Result<()> {
+    pub fn append_batch(&mut self, fields: &[String], rows: Vec<Vec<Value>>) -> Result<()> {
+        ensure!(
+            !rows.is_empty() && self.fields == fields,
+            "daemon 批次缺行或列定义发生变化"
+        );
+        for row in rows {
+            ensure!(row.len() == fields.len(), "daemon 行和列数不一致");
+            self.append(&[row_object(fields, row)])?;
+        }
+        Ok(())
+    }
+
+    fn append(&mut self, rows: &[Value]) -> Result<()> {
         for row in rows {
             ensure!(row.is_object(), "daemon 行批次格式无效");
             if self.count > 0 {
@@ -141,7 +164,10 @@ impl Pending {
             tail["rowCount"].as_u64() == Some(self.count),
             "daemon 分批行数不一致"
         );
-        ensure!(tail["fields"].is_array(), "daemon 缺少列定义");
+        ensure!(
+            tail["fields"] == serde_json::to_value(&self.fields)?,
+            "daemon 最终列定义不一致"
+        );
         self.buffer.extend_from_slice(b"\n  ],\n  \"fields\": ");
         self.pretty(&tail["fields"], b"  ")?;
         write!(self.buffer, ",\n  \"rowCount\": {}", self.count)?;
@@ -166,7 +192,7 @@ mod tests {
 
     #[test]
     fn spill_output_matches_pretty_json_and_errors_are_atomic() {
-        let mut pending = Pending::new();
+        let mut pending = Pending::new(vec!["x".into(), "y".into()]);
         let row = json!({"x": "空格  \n \" \\ \t".repeat(128), "y": null});
         let rows = vec![row; 600];
         for batch in rows.chunks(51) {
@@ -197,7 +223,7 @@ mod tests {
             json!({"rows":[],"fields":[],"rowCount":2}),
             json!({"rows":[1],"rowCount":2}),
         ] {
-            let mut pending = Pending::new();
+            let mut pending = Pending::new(vec!["x".into()]);
             pending.append(&[json!({"x":1})]).unwrap();
             let mut output = Vec::new();
             assert!(pending.publish(invalid, &mut output).is_err());
@@ -213,16 +239,23 @@ mod tests {
                 let mut rows = Rows::default();
                 let expected: Vec<_> = (0..n).map(|i| json!({"x":i})).collect();
                 for row in &expected {
-                    rows.push(row.clone(), size, &mut Some(&mut wire as Sink<'_>))
-                        .await
-                        .unwrap();
+                    rows.push(
+                        &["x".into()],
+                        vec![row["x"].clone()],
+                        size,
+                        &mut Some(&mut wire as Sink<'_>),
+                    )
+                    .await
+                    .unwrap();
                 }
                 let tail = rows.finish(vec!["x".to_owned()], false);
                 let mut received = vec![];
                 for frame in wire.split(|b| *b == b'\n').filter(|s| !s.is_empty()) {
-                    let batch = serde_json::from_slice::<Vec<Value>>(frame).unwrap();
+                    let (fields, batch): (Vec<String>, Vec<Vec<Value>>) =
+                        serde_json::from_slice(frame).unwrap();
+                    assert_eq!(fields, ["x"]);
                     assert!(batch.len() <= ROWS);
-                    received.extend(batch);
+                    received.extend(batch.into_iter().map(|row| row_object(&fields, row)));
                 }
                 assert_eq!(tail.row_count, Some(n as u64));
                 received.extend(tail.rows);
@@ -236,13 +269,17 @@ mod tests {
         let (mut tx, rx) = tokio::io::duplex(1);
         let mut rows = Rows::default();
         let mut sink = Some(&mut tx as Sink<'_>);
-        let send = rows.push(json!({"x": 1}), BYTES, &mut sink);
+        let fields = ["x".into()];
+        let send = rows.push(&fields, vec![json!(1)], BYTES, &mut sink);
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), send)
                 .await
                 .is_err()
         );
         drop(rx);
-        assert!(rows.push(json!({"x":2}), BYTES, &mut sink).await.is_err());
+        assert!(rows
+            .push(&fields, vec![json!(2)], BYTES, &mut sink)
+            .await
+            .is_err());
     }
 }
