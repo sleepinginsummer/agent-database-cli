@@ -102,7 +102,8 @@ fn is_connection_error(error: &anyhow::Error) -> bool {
 fn parse_cluster_master_routes(raw: &str) -> Vec<String> {
     let mut routes = Vec::new();
     for line in raw.lines() {
-        let mut parts = line.split_whitespace();
+        // CLUSTER NODES 的首列是节点 ID，第二列才是地址。
+        let mut parts = line.split_whitespace().skip(1);
         let Some(address) = parts.next() else {
             continue;
         };
@@ -518,7 +519,6 @@ mod regression_invariants {
 
     // 保留带节点 ID 的整行输入。当前实现把 ID 当地址、把地址当标志，修复后移除 ignore。
     #[test]
-    #[ignore = "已知缺口：CLUSTER NODES 首列是节点 ID，当前主节点发现漏读"]
     fn cluster_nodes_keeps_healthy_masters_with_node_ids() {
         for flags in [
             "master",
